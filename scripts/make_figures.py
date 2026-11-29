@@ -99,22 +99,62 @@ def explanation_heatmap(results: Path, out: Path) -> None:
 
 def gate_sensitivity(results: Path, out: Path) -> None:
     g = pd.read_csv(results / "gate_sensitivity_per_seed.csv")
-    agg = g.groupby("gate").agg(fa=("false_alerts_per_day", "mean"), fa_s=("false_alerts_per_day", "std"),
-                                ttd=("ttd_stealthy", "mean"), ttd_s=("ttd_stealthy", "std"),
-                                det=("event_detection", "mean"))
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(3.5, 1.6))
-    x = agg.index.to_numpy()
-    a1.errorbar(x, agg["fa"], yerr=agg["fa_s"], color=BLUE, marker="o", ms=4, capsize=2)
-    a1.set_title("False alerts per day")
-    a2.errorbar(x, agg["ttd"], yerr=agg["ttd_s"], color=BLUE, marker="o", ms=4, capsize=2)
-    a2.set_title("Time to detect throttled miner (min)")
+    agg = g.groupby("gate").agg(fa=("false_alerts_per_day", "mean"), hn=("hard_negative_fpr", "mean"),
+                                det=("event_detection", "mean"), dc=("det_container", "mean"),
+                                f1=("f1", "mean"), ttd=("ttd_stealthy", "mean"))
+    labels = [f"{v:.2f}" for v in agg.index]
+    x = np.arange(len(labels))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(3.5, 1.75))
+    a1.plot(x, agg["f1"], color=INK, marker="o", ms=3.5, label="F1")
+    a1.plot(x, agg["det"], color=INK2, marker="s", ms=3.5, ls="--", label="event detection")
+    a1.plot(x, agg["dc"], color="#8a8986", marker="^", ms=3.5, ls=":", label="container-miner det.")
+    a1.plot(x, agg["hn"], color=INK, marker="x", ms=4, lw=0.9, label="benign windows alerted")
+    a1.set_ylim(-0.03, 1.05)
+    a1.set_ylabel("Rate")
+    a1.legend(frameon=False, fontsize=5.5, loc="center left", handlelength=1.8)
+    a2.plot(x, agg["fa"], color=INK, marker="o", ms=3.5)
+    a2.set_ylabel("False alerts per day")
+    a2.set_ylim(bottom=0)
     for a in (a1, a2):
         a.set_xlabel("XAI gate $\\gamma$")
-        a.set_xticks(x)
-        a.set_ylim(bottom=0)
-    fig.tight_layout(w_pad=1.5)
+        a.set_xticks(x, labels)
+        a.tick_params(axis="x", labelsize=6)
+    fig.tight_layout(w_pad=1.2)
     fig.savefig(out / "gate_sensitivity.pdf")
     fig.savefig(out / "gate_sensitivity.png")
+    plt.close(fig)
+
+
+def throttle_sweep(results: Path, out: Path) -> None:
+    p = results / "throttle_sweep_per_seed.csv"
+    if not p.exists():
+        return
+    t = pd.read_csv(p)
+    styles = {"CryptoGuard": (BLUE, "o", "-"), "One-Class SVM": (ORANGE, "s", "--"),
+              "Static CPU alarm": (INK2, "^", ":")}
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(3.5, 1.75))
+    for name, (c, mk, ls) in styles.items():
+        g = t[t["method"] == name].groupby("level")
+        det, ttd = g["det"].agg(["mean", "std"]), g["ttd"].agg(["mean", "std"])
+        x = det.index.to_numpy()
+        a1.errorbar(x, det["mean"], yerr=det["std"], color=c, marker=mk, ms=3.5, ls=ls, lw=1.1, capsize=2,
+                    label=name)
+        if name != "Static CPU alarm":
+            ok = ttd["mean"].notna()
+            a2.errorbar(x[ok], ttd["mean"][ok], yerr=ttd["std"][ok].fillna(0), color=c, marker=mk, ms=3.5,
+                        ls=ls, lw=1.1, capsize=2)
+    a1.set_title("Detection rate")
+    a1.set_ylim(-0.05, 1.05)
+    a2.set_title("Time to detect (min)")
+    a2.set_ylim(bottom=0)
+    for a in (a1, a2):
+        a.set_xlabel("Extra CPU of miner (%)")
+        a.set_xticks(sorted(t["level"].unique()))
+    fig.legend(*a1.get_legend_handles_labels(), loc="upper center", ncol=3, frameon=False,
+               bbox_to_anchor=(0.5, 1.1), fontsize=6.5)
+    fig.tight_layout(w_pad=1.2)
+    fig.savefig(out / "throttle_sweep.pdf")
+    fig.savefig(out / "throttle_sweep.png")
     plt.close(fig)
 
 
@@ -128,6 +168,7 @@ def main() -> None:
     timeline(res, out)
     explanation_heatmap(res, out)
     gate_sensitivity(res, out)
+    throttle_sweep(res, out)
     print(f"figures written to {out}")
 
 

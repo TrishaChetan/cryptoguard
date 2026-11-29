@@ -3,96 +3,173 @@
 
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
 \usepackage{graphicx}
 \usepackage{textcomp}
 \usepackage{xcolor}
 \usepackage{booktabs}
 \usepackage{multirow}
+\usepackage{array}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning}
 \usepackage[hidelinks]{hyperref}
 
-% ------------------------------------------------------------------
-%  AUTHOR DETAILS -- edit these five lines only
-% ------------------------------------------------------------------
-\newcommand{\authorname}{Your Name}
-\newcommand{\authordept}{Department of Computer Science and Engineering}
-\newcommand{\authorinst}{Your College / University}
-\newcommand{\authorcity}{City, Country}
-\newcommand{\authoremail}{your.email@example.com}
-% ------------------------------------------------------------------
-
 \input{generated/numbers.tex}
+
+\newcommand{\yes}{$\checkmark$}
+\newcommand{\prt}{$\sim$}
+\newcommand{\no}{--}
 
 \begin{document}
 
 \title{CryptoGuard: Explainable, Self-Responding Detection of Cryptojacking on Cloud Servers}
 
-\author{\IEEEauthorblockN{\authorname}
-\IEEEauthorblockA{\authordept\\
-\authorinst\\
-\authorcity\\
-\authoremail}}
+\author{\IEEEauthorblockN{Trisha Chetan}
+\IEEEauthorblockA{\textit{Dept. of ISE} \\
+\textit{Dayananda Sagar College of Engineering}\\
+Bangalore, India \\
+trisha.chetan@gmail.com}}
 
 \maketitle
 
+% =====================================================================
 \begin{abstract}
-Cryptojacking---secretly running cryptocurrency miners on someone else's cloud servers---steals no data and triggers few security alarms, so it is often discovered only when an unexplained cloud bill arrives. This paper presents CryptoGuard, a host-level system that learns the normal behaviour of a cloud server from its CPU, process and network telemetry, detects mining-like deviations in real time, explains every alert in plain language, and automatically contains the threat. CryptoGuard combines four ideas: (i) a learned \emph{CPU-excess} feature that measures how much CPU the server is using beyond what its current workload explains; (ii) an Isolation Forest for abrupt anomalies together with a CUSUM accumulator for throttled, low-and-slow miners; (iii) an \emph{explanation-guided gate} that uses TreeSHAP attributions to separate compute-driven (mining-like) anomalies from benign workload changes such as traffic surges and build jobs; and (iv) a graduated responder that alerts, terminates the attributed process tree, or quarantines the server according to a fused confidence score. On a simulated cloud-server workload with three attack families and two kinds of legitimate heavy load, evaluated over \nSeeds{} random seeds, CryptoGuard detected \cgDet\% of attacks with an F1-score of \cgFone{}, \cgFA{} false alerts per day and no alerts on the benign heavy workloads, whereas a static CPU alarm detected \stDet\% of attacks and a One-Class SVM alerted on \ocHN\% of benign heavy-load windows. In a live test with a harmless miner simulator, CryptoGuard automatically terminated a noisy miner \liveNoisyKill{}\,s after it started and a throttled, signature-free miner after \liveStealthyKill{}\,s.
+Cryptojacking, the covert use of a victim's cloud servers to mine cryptocurrency, steals no data and raises few security alarms, so it is often discovered only when an unexplained cloud bill arrives. Signature checks are evaded by renaming the miner and tunnelling pool traffic over TLS, and static CPU alarms miss miners that throttle themselves. CryptoGuard is a host-level system that learns a server's normal behaviour from CPU, process and network telemetry, detects mining-like deviations in real time, explains every alert in plain language, and contains the threat automatically. It combines a learned \emph{CPU-excess} signal (CPU not explained by the current workload), an Isolation Forest for abrupt anomalies, a CUSUM accumulator for throttled miners, an \emph{explanation-guided gate} that uses TreeSHAP attributions to separate compute-driven anomalies from benign workload changes, noisy-OR fusion with threat intelligence, and a graduated responder that alerts, terminates the attributed process tree or quarantines the server. On simulated cloud-server telemetry with three attack families and two kinds of benign heavy load, averaged over \nSeeds{} seeds, CryptoGuard detected \cgDet\% of attacks with an F1-score of \cgFone{}, \cgFA{} false alerts per day and no alerts on benign heavy load. A static CPU alarm detected \stDet\% of attacks, and a One-Class SVM raised \ocFA{} false alerts per day and alerted on \ocHN\% of benign heavy-load windows. Throttled miners adding \tsHalfLevel\% CPU were detected in \tsHalfDet\% of cases, but miners adding \tsZeroLevel\% or less evaded CryptoGuard; the One-Class SVM caught them only at the cost of \tsOcFA{} false alerts per day. Replaying the response policy contained \respContain\% of attacks with no wrong kills or isolations. The agent used \ohAgentCPU\% of one core and \ohRSS{}\,MB of memory, and an explained decision took \ohDecide{}\,ms. In a live test with a harmless miner simulator, CryptoGuard terminated a noisy miner \liveNoisyKill{}\,s after it started and a throttled, signature-free miner after \liveStealthyKill{}\,s.
 \end{abstract}
 
 \begin{IEEEkeywords}
-cryptojacking, cloud security, anomaly detection, explainable AI, SHAP, isolation forest, CUSUM, automated incident response
+cryptojacking, cloud security, anomaly detection, explainable AI, SHAP, Isolation Forest, CUSUM, automated incident response
 \end{IEEEkeywords}
 
-% ==================================================================
+% =====================================================================
 \section{Introduction}
-% ==================================================================
-Organisations increasingly run their applications on rented cloud servers that are billed by the amount of compute they consume. That billing model has created a profitable target for attackers: instead of stealing data, an intruder who obtains access to a cloud account or a misconfigured instance installs a cryptocurrency miner and lets the victim pay for the electricity and hardware. Google's Cybersecurity Action Team reported that 86\% of 50 recently compromised Google Cloud instances were used for cryptocurrency mining, in many cases within seconds of the compromise~\cite{google2021threat}. Sysdig's threat research team estimated that victims are billed about \$53 in cloud resources for every \$1 of cryptocurrency the attacker earns~\cite{sysdig2022}. MITRE ATT\&CK catalogues the behaviour as \emph{Resource Hijacking}~\cite{mitre_t1496}.
+% =====================================================================
+Organisations increasingly run their applications on rented cloud servers that are billed by the compute they consume. That billing model has created a profitable target. Instead of stealing data, an intruder who obtains access to a cloud account or a misconfigured instance installs a cryptocurrency miner and lets the victim pay for it. Google's Cybersecurity Action Team reported that 86\% of 50 recently compromised Google Cloud instances were used for cryptocurrency mining~\cite{google2021threat}. Sysdig's threat research team estimated that victims are billed about \$53 for every \$1 of cryptocurrency the attacker earns~\cite{sysdig2022}. Microsoft describes campaigns in which attackers who gain access to a cloud tenant deploy new virtual machines purely for mining~\cite{microsoft2023}, and MITRE ATT\&CK catalogues the behaviour as \emph{Resource Hijacking}~\cite{mitre_t1496}.
 
-Cryptojacking is hard to catch with conventional tools because nothing that those tools look for actually happens. No files are exfiltrated, no ransom note appears, and no password is brute-forced after the initial intrusion; the only symptom is that the server quietly works harder than it should. Signature-based defences that match miner binaries or mining-pool addresses are easily evaded by renaming the binary and tunnelling the Stratum protocol over TLS on port 443~\cite{tekiner2021sok,pastor2020}. Static cloud alarms such as ``CPU above 90\% for five minutes'' miss miners that throttle themselves, and they fire on every legitimate busy period.
+Cryptojacking is hard to catch with conventional tools because none of the events those tools look for actually happens. No files are exfiltrated, no ransom note appears, and after the initial intrusion no password is brute-forced. The only symptom is that the server quietly works harder than it should. Signature-based defences match miner binaries, command lines or pool addresses~\cite{falco2023,guardduty}, but they can be evaded by renaming the binary and reaching the pool through TLS on port 443 or a proxy~\cite{tekiner2021sok,pastor2020}. Static cloud alarms such as ``CPU above 90\% for five minutes'' miss miners that throttle themselves, and they fire on every legitimate busy period. Machine-learning detectors in the literature are mostly supervised, so they need labelled mining traces, and they report a score rather than a reason that an administrator can verify.
 
-This work builds a system that behaves more like a doctor who knows a patient's normal heartbeat. CryptoGuard first learns what normal behaviour looks like for a particular server, then watches it continuously. When it sees a deviation, it does not simply log ``anomaly detected''; it states \emph{why} the behaviour looks like mining, for example ``the server is using 30 percentage points more CPU than its current traffic can explain and a single process is responsible for most of it''. When its confidence is high enough, it acts immediately by terminating the culprit process or isolating the server, while notifying a human to investigate.
+This paper presents CryptoGuard, which works like a doctor who knows a patient's normal heartbeat. CryptoGuard first learns what normal behaviour looks like for one particular server and then watches that server continuously. When it sees a deviation, it does not merely log ``anomaly detected''. It states \emph{why} the behaviour looks like mining, for example that the server is using 30 percentage points more CPU than its current traffic can explain and that a single process accounts for most of it. When its confidence is high enough, it acts at once by terminating the culprit or isolating the server, and it notifies a human to investigate.
 
-The contributions of this paper are:
-\begin{enumerate}
-  \item A host-telemetry feature set for cryptojacking that includes a learned \emph{CPU-excess} signal: the CPU utilisation not explained by the server's current network and process workload.
-  \item A two-time-scale detector that pairs an Isolation Forest~\cite{liu2008iforest} for abrupt anomalies with a CUSUM accumulator~\cite{page1954} for throttled miners whose individual windows look only mildly unusual.
-  \item An \emph{explanation-guided gate} that uses exact TreeSHAP attributions~\cite{lundberg2017,lundberg2020trees} not only to explain alerts to an administrator, but also to decide whether an anomaly is mining-like. Anomalies explained by traffic or process churn are reported without triggering a response.
-  \item A graduated, safety-railed automated responder (alert, kill, isolate) with evidence fusion from threat intelligence, process attribution, allow-lists, dry-run mode and an audit log.
-  \item An open implementation with a reproducible evaluation harness, ablation study and live test.
-\end{enumerate}
+The study addresses four research questions:
+\begin{itemize}
+  \item \textbf{RQ1:} Can an unsupervised, host-level detector find noisy, throttled and container-borne miners without alerting on legitimate heavy workloads?
+  \item \textbf{RQ2:} Can explanations be made faithful enough that they not only inform the administrator but also improve the detection decision?
+  \item \textbf{RQ3:} Can containment be automated without terminating or isolating legitimate workloads?
+  \item \textbf{RQ4:} What does the system cost to run, and how does it behave on a real host?
+\end{itemize}
 
-% ==================================================================
+The contributions are:
+\begin{itemize}
+  \item \textbf{A learned CPU-excess signal}: a feature that measures the CPU used beyond what the server's current network and process workload explains. It is one-sided because a miner only ever adds load.
+  \item \textbf{Two-time-scale detection}: an Isolation Forest~\cite{liu2008iforest} for abrupt anomalies is paired with a CUSUM accumulator~\cite{page1954} for throttled miners whose individual windows look only mildly unusual. The CUSUM decision interval is calibrated to give no alarms on normal data, and operators can register heavy scheduled jobs as maintenance windows.
+  \item \textbf{An explanation-guided gate}: exact TreeSHAP attributions~\cite{lundberg2020trees} are used not only to explain alerts but also to decide whether an anomaly is mining-like. Anomalies explained by traffic or process churn are reported without triggering a response.
+  \item \textbf{A graduated, safety-railed responder}: confidence is fused from behaviour and threat intelligence, and the responder can alert, terminate the attributed process tree, or isolate the server through iptables or an AWS quarantine security group. A conservative attribution rule, an allow-list, a dry-run mode and an audit log limit the harm a mistake can do.
+  \item \textbf{An open implementation and evaluation}: the paper reports baseline comparisons, an ablation study, gate and parameter sensitivity, a sweep over the miner's throttle level, explanation analysis, response replay, an overhead measurement and a live test.
+\end{itemize}
+
+Section~\ref{sec:related} reviews related work, Section~\ref{sec:threat} states the threat model and design goals, Section~\ref{sec:arch} describes the architecture, Section~\ref{sec:formal} gives the formal decision logic, Section~\ref{sec:setup} describes the implementation and experimental setup, Section~\ref{sec:results} presents the results, and Section~\ref{sec:conclusion} concludes.
+
+% =====================================================================
 \section{Related Work}
-% ==================================================================
-\textbf{Cryptojacking.} Tekiner et al.~\cite{tekiner2021sok} systematise cryptojacking malware and its detection, and report that most proposed detectors rely on a small set of features and assume no evasion. Early academic work focused on in-browser mining: Eskandari et al.~\cite{eskandari2018} gave a first measurement of browser-based cryptojacking, and Konoth et al.~\cite{konoth2018minesweeper} proposed MineSweeper, which detects WebAssembly miners from their cryptographic primitives and cache behaviour. Cloud and container cryptojacking, where the miner is an ordinary native process, has received less academic attention despite being the dominant real-world payload on compromised cloud instances~\cite{google2021threat,sysdig2022}.
+\label{sec:related}
+% =====================================================================
+\textbf{Surveys and measurement.} Tekiner et al.~\cite{tekiner2021sok} systematise cryptojacking malware and its detection, and observe that most proposed detectors rely on a small set of features and assume no evasion. Large measurement studies by Eskandari et al.~\cite{eskandari2018}, Hong et al.~\cite{hong2018}, Musch et al.~\cite{musch2018} and Kharraz et al.~\cite{kharraz2019outguard} established the scale of in-browser mining. Hong et al. built CMTracker, a behaviour-based detector with two runtime profilers, and reported that many attackers evade detection by limiting CPU usage or obfuscating code~\cite{hong2018}.
 
-\textbf{Network-based detection.} Pastor et al.~\cite{pastor2020} detect encrypted mining connections from flow features with machine and deep learning. Network detectors are complementary to CryptoGuard: they need flow-level visibility and labelled mining traffic, while CryptoGuard needs only the host's own telemetry and no attack labels.
+\textbf{Browser-miner detection.} MineSweeper~\cite{konoth2018minesweeper} detects WebAssembly miners from their cryptographic primitives and CPU cache behaviour, and Outguard~\cite{kharraz2019outguard} trains an SVM on features recorded by an instrumented browser. These systems target JavaScript and WebAssembly in the browser. On compromised cloud instances, which are the main concern of this paper, the payload is usually a native miner~\cite{google2021threat,sysdig2022}.
 
-\textbf{Anomaly detection and explainability.} Unsupervised anomaly detection~\cite{chandola2009} is attractive for cryptojacking because labelled attacks on a specific server are rarely available. Isolation Forest~\cite{liu2008iforest} and One-Class SVM~\cite{scholkopf2001} are standard choices. Their alerts are, however, hard to act on without explanations. Model-agnostic methods such as LIME~\cite{ribeiro2016} and SHAP~\cite{lundberg2017} attribute a prediction to input features, and TreeSHAP~\cite{lundberg2020trees} computes exact Shapley values for tree ensembles in polynomial time. Most prior work uses explanations only for presentation; CryptoGuard additionally feeds the explanation back into the decision.
+\textbf{Native and cloud miners.} MineGuard~\cite{tahir2017mineguard} detects mining across pools of virtual machines or processes in real time from hardware performance counter (HPC) signatures. Gangwal et al. profile mining algorithms with HPCs~\cite{gangwal2020hpc}, and Gangwal and Conti detect covert mining through the magnetic side-channel of a device with a nearby sensor~\cite{gangwal2020magnetic}. Darabian et al. apply deep learning to static and dynamic analysis of mining malware~\cite{darabian2020}. Pastor et al.~\cite{pastor2020} and Caprolu et al.~\cite{caprolu2021} detect mining from network traffic, including encrypted traffic, with machine learning. These approaches are effective but supervised, and some need hardware access that a tenant-level agent does not always have.
 
-% ==================================================================
-\section{Threat Model}
-% ==================================================================
-The defender operates Linux cloud servers (virtual machines or containers) and can run an agent on each. The attacker has gained code execution on a server, for example through weak credentials, a vulnerable service or an exposed container API, and runs a CPU miner. The attacker may (a) rename the miner binary, (b) reach the pool over TLS on port 443 or through a proxy, (c) throttle the miner to a fraction of the CPU, and (d) spawn the miner from a container with many short-lived helper processes. The attacker does not tamper with the agent itself; agent hardening is out of scope. The defender must avoid disrupting legitimate workloads, which include daily backups, weekly batch jobs, traffic surges and CI builds.
+\textbf{Operational tools.} The open-source runtime monitor Falco ships a rule that flags outbound connections to common mining-pool ports and domains. Its documentation notes that the rule does not work when the connection is made through a proxy~\cite{falco2023}. Amazon GuardDuty raises findings when an EC2 instance queries domains or contacts IP addresses associated with cryptocurrency activity~\cite{guardduty}. Both are valuable sources of threat intelligence, and CryptoGuard uses the same kinds of indicators, but on their own they do not see a renamed miner that reaches its pool through an unknown proxy.
 
-% ==================================================================
-\section{System Design}
-% ==================================================================
+\textbf{Anomaly detection, change detection and explanation.} Unsupervised anomaly detection~\cite{chandola2009} needs no attack labels; Isolation Forest~\cite{liu2008iforest} and One-Class SVM~\cite{scholkopf2001} are standard choices. Sequential change detection, from Page's CUSUM~\cite{page1954} to the methods surveyed by Basseville and Nikiforov~\cite{basseville1993}, detects small persistent shifts that single-window tests miss. LIME~\cite{ribeiro2016} and SHAP~\cite{lundberg2017} attribute a prediction to input features, TreeSHAP computes exact Shapley values for tree ensembles~\cite{lundberg2020trees}, and DIFFI derives depth-based feature importance for Isolation Forests~\cite{carletti2023diffi}. In most prior work explanations are shown to users after the decision. CryptoGuard additionally uses the explanation as an input to the decision.
+
+Table~\ref{tab:related} compares the families of approaches against six properties, and Table~\ref{tab:basis} separates the established mechanisms that CryptoGuard builds on from what it adds.
+
+\begin{table}[t]
+\caption{Properties of Related Approaches}
+\label{tab:related}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Approach & P1 & P2 & P3 & P4 & P5 & P6 \\
+\midrule
+Browser-miner detectors \cite{konoth2018minesweeper,hong2018,kharraz2019outguard} & \no & \prt & \yes & \prt & \no & \prt \\
+Network-traffic ML \cite{pastor2020,caprolu2021} & \yes & \no & \yes & \no & \no & \no \\
+HPC / side-channel profiling \cite{tahir2017mineguard,gangwal2020hpc,gangwal2020magnetic} & \yes & \no & \yes & \prt & \no & \prt \\
+Malware-analysis DL \cite{darabian2020} & \yes & \no & \prt & \no & \no & \no \\
+Rule engines (Falco) \cite{falco2023} & \yes & \yes & \no & \prt & \yes & \no \\
+Cloud threat detection \cite{guardduty} & \yes & \yes & \prt & \prt & \prt & \prt \\
+Static resource alarms & \yes & \yes & \yes & \no & \prt & \prt \\
+Generic unsupervised AD \cite{liu2008iforest,scholkopf2001} & \yes & \yes & \yes & \prt & \no & \no \\
+\textbf{CryptoGuard} & \yes & \yes & \yes & \yes & \yes & \yes \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\parbox{\columnwidth}{\scriptsize P1 native miners on cloud hosts; P2 no labelled mining data needed; P3 works when the miner is renamed and pool traffic is encrypted or proxied; P4 targets throttled miners; P5 per-alert explanation; P6 automated containment. \yes{} design goal of the approach; \prt{} partly addressed; \no{} not a design goal.}
+\end{table}
+
+\begin{table}[t]
+\caption{Established Basis vs. CryptoGuard Contribution}
+\label{tab:basis}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{1.45cm}p{2.5cm}p{3.6cm}@{}}
+\toprule
+Component & Established basis & What CryptoGuard adds \\
+\midrule
+Normal profile & Isolation Forest \cite{liu2008iforest}, robust scaling & Learned one-sided CPU-excess feature that extrapolates to unseen traffic levels \\
+Slow attacks & CUSUM \cite{page1954,basseville1993} & Gated CUSUM over the anomaly score, calibrated to zero alarms on normal data; maintenance windows \\
+Explanation & SHAP / TreeSHAP \cite{lundberg2017,lundberg2020trees} & Compute-share gate that uses the explanation in the decision; templates that compare with the server's own normal range \\
+Intelligence & Pool ports, miner names, IP lists \cite{falco2023,guardduty} & Noisy-OR fusion with behaviour, so intelligence raises confidence but is not required \\
+Response & Process kill, firewall, security groups & Graduated policy, excess-based culprit attribution, allow-list, dry-run, audit log \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Threat Model and Design Goals}
+\label{sec:threat}
+% =====================================================================
+The defender operates Linux cloud servers (virtual machines or containers) and can run an agent on each one. The attacker has gained code execution on a server, for example through stolen credentials, a vulnerable service or an exposed container API, and runs a CPU miner. The attacker has the following capabilities:
+\textbf{A1} run a miner at full speed;
+\textbf{A2} rename the miner binary and strip miner keywords from its command line;
+\textbf{A3} reach the pool over TLS on port 443 or through a private proxy whose address is not on any blocklist;
+\textbf{A4} throttle the miner to a fraction of the CPU;
+\textbf{A5} start the miner from a container together with many short-lived helper processes;
+\textbf{A6} choose when to mine, for example during busy daytime hours; and
+\textbf{A7} restart the miner after it is killed.
+The attacker does not tamper with the agent, its model or its configuration; protecting the agent is out of scope. The agent's training period is assumed to be free of mining. The defender must not disrupt legitimate workloads, which include nightly backups, weekly batch jobs, traffic surges and CI builds.
+
+The design goals are:
+\textbf{G1} detect A1--A5 without labelled mining data;
+\textbf{G2} detect a throttled miner within a bounded time;
+\textbf{G3} give every alert an explanation that refers to observable quantities and to the server's own normal values;
+\textbf{G4} raise no responses on benign heavy workloads;
+\textbf{G5} contain confirmed attacks automatically, including restarted miners (A7), while bounding the harm of a wrong decision; and
+\textbf{G6} keep the agent's own CPU and memory cost small compared with the server's workload.
+
+% =====================================================================
+\section{System Architecture}
+\label{sec:arch}
+% =====================================================================
 \begin{figure*}[t]
   \centering
   \resizebox{\textwidth}{!}{\input{figures/architecture.tex}}
-  \caption{CryptoGuard architecture. Each observation window flows from left to right; the explainer and the threat-intelligence module feed evidence into the decision layer, and the responder closes the loop on the server.}
+  \caption{Architecture of CryptoGuard. Each observation window flows from left to right. The explainer and the threat-intelligence module feed evidence into the decision layer, and the responder closes the loop on the server.}
   \label{fig:arch}
 \end{figure*}
 
-Fig.~\ref{fig:arch} shows the pipeline. Every window $t$ (10\,s in live mode, 1\,min in the simulation), the collector produces a feature vector $\mathbf{x}_t$; the model scores it; the decision layer combines the score with SHAP-based and threat-intelligence evidence into a confidence $c_t\in[0,1]$; and the responder acts on $c_t$.
+Fig.~\ref{fig:arch} shows the six modules. Every window $t$ (10\,s by default in live mode, 1\,min in the simulation), Module~1 produces a feature vector $\mathbf{x}_t$. Module~2 scores it, Modules~3--5 turn the score, the explanation and threat-intelligence evidence into a confidence $c_t\in[0,1]$, and Module~6 acts on $c_t$.
 
-\subsection{Telemetry and Features}
-The collector uses \texttt{psutil} to sample CPU utilisation once per second within each window and to enumerate processes and established TCP connections. Table~\ref{tab:features} lists the features. Behavioural features are fed to the anomaly model. Threat-intelligence features are zero on almost every healthy window, so a model trained on normal data could not learn from them; they are fused with the model output instead (Section~\ref{sec:fusion}).
+\subsection{Module 1: Telemetry Collector}
+The collector uses \texttt{psutil} to sample system CPU once per second within each window, to read per-process CPU time, and to list established TCP connections with their owning processes. Table~\ref{tab:features} lists the features. Per-process CPU is normalised by the number of logical cores so that it is comparable with system CPU. For each process the collector also records the reasons it is suspicious, if any: a connection to a mining-pool port, a connection to a blocklisted IP address, or a match against miner signatures in its name or command line. The responder later uses these reasons for attribution.
 
 \begin{table}[t]
-\caption{Features computed for every observation window}
+\caption{Features Computed for Every Observation Window}
 \label{tab:features}
 \centering
 \footnotesize
@@ -113,79 +190,203 @@ Feature & Meaning \\
 \texttt{hour\_sin}, \texttt{hour\_cos} & time of day on the unit circle \\
 \texttt{cpu\_excess} & learned: CPU not explained by workload, (\ref{eq:excess}) \\
 \midrule
-\multicolumn{2}{@{}l}{\emph{Threat intelligence (fused)}}\\
+\multicolumn{2}{@{}l}{\emph{Threat intelligence (fused, not modelled)}}\\
 \texttt{pool\_port\_conns} & connections to Stratum ports (3333, 4444, 14444, \ldots) \\
 \texttt{miner\_name\_hits} & name/cmdline matches (xmrig, minerd, stratum+tcp, \ldots) \\
-\texttt{blocklist\_ip\_conns} & connections to known pool / proxy IPs \\
+\texttt{blocklist\_ip\_conns} & connections to known pool or proxy IPs \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{Normal-Profile Model}
-\textbf{CPU excess.} On a healthy server, CPU is driven by work: requests, connections, transfers and processes. CryptoGuard fits a ridge regression $f_\theta$ from the workload vector $\mathbf{w}_t$ (connections, peers, bytes in/out, new and running processes, time of day) to CPU utilisation $u_t$ on normal data and defines
+\subsection{Module 2: Normal-Profile Model}
+\textbf{CPU excess.} On a healthy server, CPU is driven by work: requests, connections, transfers and processes. A ridge regression $f_\theta$ is fitted on normal data from the workload vector $\mathbf{w}_t$ (connections, peers, bytes in and out, new and running processes, time of day) to the CPU utilisation $u_t$. The excess is defined in~(\ref{eq:excess}). A linear model is used deliberately because it extrapolates sensibly to traffic levels never seen during training. A tree model caps its prediction at the training maximum, so a traffic surge would look like excess CPU.
+
+\textbf{Isolation Forest.} The behavioural features, including the excess, are robust-scaled and modelled by an Isolation Forest with 300 trees and sub-samples of 2048 windows~\cite{liu2008iforest,pedregosa2011}. No attack data is used: the model learns only what normal looks like.
+
+\subsection{Module 3: Two-Time-Scale Detector}
+A \emph{point anomaly} is a window whose score exceeds a threshold calibrated on a separate day of normal data. It catches abrupt miners within a few windows. A \emph{drift anomaly} is raised by a CUSUM accumulator over the standardised score. It catches miners that are throttled so that no single window crosses the threshold, but every window is slightly unusual. Both are defined formally in Section~\ref{sec:formal}.
+
+\subsection{Module 4: Explainer and XAI Gate}
+For every window that could raise an alarm, TreeSHAP computes the exact Shapley value of each feature for the forest's expected path length~\cite{lundberg2020trees}. These values serve two purposes. First, the three largest contributions are turned into sentences that compare the observed value with the server's learned normal range, for example the median CPU for that hour of the day. Second, the share of the attribution that falls on compute features decides whether the anomaly is mining-like (the XAI gate). A marketing surge is highly anomalous, but its attribution falls mostly on connections, peers and throughput, so it is reported as a generic anomaly and triggers no response.
+
+\subsection{Module 5: Threat-Intelligence Fusion}
+Plain-text lists hold Stratum ports, miner signatures, pool domains (optionally resolved to IP addresses at start-up) and an IP blocklist. Evidence from them is combined with the behavioural confidence by a noisy-OR. A single hit raises an alert even if behaviour looks normal, but no hit is required for detection.
+
+\subsection{Module 6: Graduated Responder}
+The responder opens one incident per attack, notifies the administrator with the explanation (log, webhook or e-mail), terminates the attributed process tree, and isolates the server when the evidence is strong and corroborated. Isolation either inserts iptables chains that drop all traffic except loopback and the administrator network, or swaps an EC2 instance's security groups for an empty quarantine group and records the previous groups in instance tags so that they can be restored. Section~\ref{sec:formal} gives the exact policy.
+
+% =====================================================================
+\section{Formal Definitions and Decision Logic}
+\label{sec:formal}
+% =====================================================================
+\subsection{Normal Profile}
+Let $\mathcal{N}$ be the training windows, $\mathcal{K}$ a separate day of normal calibration windows, $u_t$ the CPU utilisation and $\mathbf{w}_t$ the workload vector. The CPU excess is
 \begin{equation}
-  e_t = \max\!\big(0,\; u_t - f_\theta(\mathbf{w}_t)\big).
+  e_t = \max\!\big(0,\; u_t - f_\theta(\mathbf{w}_t)\big),
   \label{eq:excess}
 \end{equation}
-The feature is one-sided on purpose: a miner only ever \emph{adds} CPU, while using less CPU than expected is harmless. A linear model is used because it extrapolates sensibly to traffic levels never seen during training; a tree model would cap its prediction at the training maximum and make every traffic surge look like excess CPU.
+where $\theta$ minimises $\sum_{t\in\mathcal{N}} (u_t - f_\theta(\mathbf{w}_t))^2 + \lambda\|\theta\|^2$. The anomaly score is the original Isolation Forest score $s_t = 2^{-\mathbb{E}[h(\mathbf{x}_t)]/c(\psi)}$, where $h$ is the path length, $c(\psi)$ is its expected value for a sub-sample of size $\psi$, and a higher score means more anomalous~\cite{liu2008iforest}. On $\mathcal{K}$ the detector computes the threshold $\tau = Q_{0.995}(s)$, the median $m$ and the upper spread $\sigma = Q_{0.95}(s) - m$.
 
-\textbf{Isolation Forest.} The behavioural features, including $e_t$, are robust-scaled and modelled by an Isolation Forest with 300 trees and sub-samples of 2048 windows. The anomaly score is the original Isolation Forest score $s_t = 2^{-\mathbb{E}[h(\mathbf{x}_t)]/c(\psi)}$, where $h$ is the path length, $c(\psi)$ its expected value for a sub-sample of size $\psi$, and higher means more anomalous~\cite{liu2008iforest,pedregosa2011}. The point-anomaly threshold $\tau$ is the 99.5th percentile of scores on a separate day of normal calibration data, and $m$ and $\sigma = Q_{0.95}-m$ are the median and upper spread of those scores.
+\subsection{Point and Drift Anomalies}
+Window $t$ is a point anomaly if $s_t>\tau$. Its behavioural confidence is $b^{\mathrm{p}}_t = \tfrac12 + \tfrac12\tanh\!\big((s_t-\tau)/\sigma\big)$, which equals 0.5 at the threshold. A point anomaly is \emph{confirmed} when $k=3$ of the last $n=5$ windows are mining-like point anomalies.
 
-\subsection{Two-Time-Scale Decision}
-\textbf{Point anomalies.} A window is a point anomaly when $s_t>\tau$. To suppress isolated spikes, the behavioural evidence only counts once $k=3$ of the last $n=5$ windows are mining-like point anomalies. Its confidence is $b_t = \tfrac12 + \tfrac12\tanh\!\big((s_t-\tau)/\sigma\big)$, which equals 0.5 at the threshold.
-
-\textbf{Drift anomalies.} A miner throttled to 20--35\% of the CPU produces windows whose scores lie only slightly above normal. CryptoGuard accumulates such evidence with a one-sided CUSUM~\cite{page1954} on the standardised score $z_t=(s_t-m)/\sigma$:
+With $z_t = (s_t-m)/\sigma$, $z_\tau = (\tau-m)/\sigma$ and allowance $\kappa=1$, the drift statistic is
 \begin{equation}
-  S_t = \min\!\Big(h + 5\kappa,\; \max\!\big(0,\; S_{t-1} + g_t\,[\min(z_t, z_\tau) - \kappa]\big)\Big),
+  S_t = \min\!\Big(h + 5\kappa,\; \max\!\big(0,\; S_{t-1} + \delta_t\big)\Big),
   \label{eq:cusum}
 \end{equation}
-where $\kappa=1$ is the allowance, so only windows above the 95th percentile of normal add evidence. The increment is clipped at $z_\tau=(\tau-m)/\sigma$ because strong anomalies are already handled by the point detector. The cap $h+5\kappa$ lets the alarm clear a few windows after an attack stops. The gate $g_t\in\{0,1\}$ removes evidence from windows that the XAI gate rejects or that fall inside a registered maintenance window. The decision interval $h$ is set to 1.2 times the largest value of $S_t$ reached on all normal training and calibration data. A drift alarm is raised while $S_t>h$, and its confidence grows with the alarm's age $r$ (in windows) as $0.5+0.45(1-e^{-r/20})$.
-
-\textbf{Maintenance windows.} The heaviest legitimate compute job in the training data determines $h$. In the simulated workload, this is a weekly report job that runs at about 90\% CPU with no network activity, which in the telemetry looks the same as a miner. Operators can register such jobs as maintenance windows (day of week and time range). Windows inside a maintenance window remain part of the learned normal profile but are excluded when $h$ is calibrated, and they add no drift evidence at run time. Point detection stays active.
+\begin{equation}
+  \delta_t = \begin{cases}
+     -\kappa & z_t > \kappa,\ \text{gate rejects } t,\\
+     0 & z_t > \kappa,\ t \text{ in a maint.\ window},\\
+     \min(z_t, z_\tau) - \kappa & \text{otherwise.}
+  \end{cases}
+\end{equation}
+Only windows above the 95th percentile of normal scores add evidence. Increments are clipped at $z_\tau$ because strong anomalies are already handled by the point detector, and the cap $h+5\kappa$ lets the alarm clear within a few windows after an attack stops. The decision interval is
+\begin{equation}
+  h = 1.2\,\max_{t\,\in\,(\mathcal{N}\setminus\mathcal{M})\,\cup\,\mathcal{K}} S_t ,
+\end{equation}
+where $\mathcal{M}$ is the set of training windows inside registered maintenance windows. By construction no drift alarm is raised anywhere on the normal data. A drift anomaly holds while $S_t>h$, and its confidence grows with the number of consecutive alarm windows $r_t$ as $b^{\mathrm{d}}_t = 0.5 + 0.45\,(1-e^{-r_t/20})$.
 
 \subsection{Explanation-Guided Gate}
-For every window that could raise an alarm, TreeSHAP~\cite{lundberg2020trees} computes the exact Shapley value of each feature for the Isolation Forest's expected path length. Because a short path means ``easy to isolate'', the contribution of feature $j$ towards the anomaly is $\phi_j=-\mathrm{SHAP}_j$. Let $\mathcal{C}$ be the compute features (CPU level, variability, sustained load, top-process CPU and share, CPU excess, time of day). The \emph{compute share} is
+Let $\phi_{t,j}=-\mathrm{SHAP}_j(\mathbf{x}_t)$ be feature $j$'s contribution towards the anomaly (a short path means ``easy to isolate''), $\phi^+_{t,j}=\max(0,\phi_{t,j})$, and $\mathcal{C}$ the compute features: CPU level, variability and sustained load, top-process CPU and share, CPU excess and time of day. The compute share is
 \begin{equation}
-  \rho_t = \frac{\sum_{j\in\mathcal{C}} \phi_j^+}{\sum_j \phi_j^+}, \qquad \phi_j^+=\max(0,\phi_j).
+  \rho_t = \frac{\sum_{j\in\mathcal{C}} \phi^+_{t,j}}{\sum_j \phi^+_{t,j}},
 \end{equation}
-An anomaly is \emph{mining-like} only if $\rho_t\ge\gamma$ (default $\gamma=0.75$). A marketing traffic surge is highly anomalous, but its attribution falls mostly on connections, peers and throughput, so it is reported as a generic anomaly. The same SHAP values produce the administrator-facing explanation: the top three features are rendered with templates that compare the observed value with the server's learned normal range, for example the median CPU for that hour of the day.
+and the gate accepts window $t$ ($g_t=1$) if $\rho_t\ge\gamma$, with $\gamma = 0.75$ by default.
 
-\subsection{Threat-Intelligence Fusion}
-\label{sec:fusion}
-Threat-intelligence evidence $\mathbf{e}_t$ is fused with the behavioural confidence $b$ (point or drift, whichever is larger, capped at $0.49$ unless the anomaly is mining-like and confirmed) by a noisy-OR:
+\subsection{Fusion and Response Policy}
+The behavioural confidence is $b_t=\max(b^{\mathrm{p}}_t\cdot\mathbf{1}[\text{confirmed}],\, b^{\mathrm{d}}_t)$, capped at 0.49 unless the window is mining-like. Threat-intelligence evidence $e_{t,i}$ with weights $w$ (0.5 for a pool-port connection, 0.5 for a miner signature, 0.45 for a blocklisted IP) is fused as
 \begin{equation}
-  c_t = 1 - (1-b)\prod_i \big(1 - w_i\,\mathbf{1}[e_{t,i}>0]\big),
+  c_t = 1 - (1-b_t)\prod_i \big(1 - w_i\,\mathbf{1}[e_{t,i}>0]\big).
 \end{equation}
-with weights $w=0.5$ for a pool-port connection, $0.5$ for a miner signature and $0.45$ for a blocklisted IP. A single intelligence hit therefore raises an alert even when behaviour looks normal, and two independent hits push the confidence past the kill threshold.
+Algorithm~\ref{alg:decide} summarises one decision, and Table~\ref{tab:policy} lists the actions. A process is a kill candidate if threat intelligence flagged it. Otherwise the top CPU process is a candidate only if it uses at least 20\% of the CPU, holds at least 40\% of all CPU in use, and accounts for at least half of the excess $e_t$, which itself must be at least 10 points. Allow-listed processes, PID~1, the agent and its parent are never killed.
 
-\subsection{Graduated Automated Response}
-The responder maps $c_t$ to actions. At $c_t\ge0.5$, it opens an incident and sends the explanation to the administrator through a log, a webhook or e-mail. At $c_t\ge0.75$, it terminates the attributed process tree. At $c_t\ge0.9$, it isolates the server, but only if threat intelligence corroborates the alert or the miner reappears after being killed. Isolation either inserts iptables chains that drop all traffic except loopback and the administrator network, or swaps an AWS EC2 instance's security groups for an empty quarantine group and records the previous groups in instance tags for later restoration.
+\begin{algorithm}[t]
+\caption{CryptoGuard decision for window $t$}
+\label{alg:decide}
+\begin{algorithmic}[1]
+\Require window $\mathbf{x}_t$; state $S_{t-1}$, point history, $r_{t-1}$
+\State $e_t \gets \max(0, u_t - f_\theta(\mathbf{w}_t))$; \ $s_t \gets$ iForest score
+\If{$s_t>\tau$ \textbf{or} $z_t>\kappa$} \Comment{only then is SHAP needed}
+   \State $\phi_t \gets \mathrm{TreeSHAP}(\mathbf{x}_t)$; \ $\rho_t \gets$ compute share
+\EndIf
+\State $g_t \gets \mathbf{1}[\rho_t\ge\gamma]$; update $S_t$ by (\ref{eq:cusum})
+\State point $\gets (s_t>\tau) \wedge g_t$; \ drift $\gets S_t>h$
+\State confirmed $\gets$ point in $\ge k$ of the last $n$ windows
+\State $b_t \gets \max(b^{\mathrm{p}}_t\,\mathbf{1}[\text{confirmed}],\; b^{\mathrm{d}}_t\,\mathbf{1}[\text{drift}])$
+\If{\textbf{not} (point \textbf{or} drift)} $b_t \gets \min(b_t, 0.49)$ \EndIf
+\State $c_t \gets 1-(1-b_t)\prod_i(1-w_i\mathbf{1}[e_{t,i}>0])$
+\If{$c_t\ge 0.5$} explain with the top-3 $\phi_t$ and the intelligence reasons \EndIf
+\State \Return $c_t$ and the explanation to the responder (Table~\ref{tab:policy})
+\end{algorithmic}
+\end{algorithm}
 
-Attribution is conservative. A process flagged by threat intelligence is always a candidate. Otherwise the top CPU process is killed only if it uses at least 20\% of the CPU and at least 40\% of all CPU in use, and if it accounts for at least half of the CPU excess $e_t$. This last condition prevents CryptoGuard from killing a legitimate process that happens to be the busiest one after a miner has already been removed. Further safety rails are a process allow-list (sshd, systemd, databases, web servers, backup tools), never touching PID~1 or the agent itself, a dry-run mode that is on by default, one incident per attack instead of an alert storm, and a JSON audit log of every action.
+\begin{table}[t]
+\caption{Graduated Response Policy}
+\label{tab:policy}
+\centering
+\footnotesize
+\begin{tabular}{@{}lp{5.4cm}@{}}
+\toprule
+Condition & Action \\
+\midrule
+$c_t<0.5$ & no action; close the open incident after 6 quiet windows \\
+$c_t\ge0.5$ & open an incident (once) and notify with the explanation \\
+$c_t\ge0.75$ & terminate each attributed, non-allow-listed process tree (SIGTERM, then SIGKILL after 3\,s) \\
+$c_t\ge0.9$ & isolate the server (iptables or quarantine security group) if intelligence corroborates, or if the killed miner has reappeared at least twice \\
+\bottomrule
+\end{tabular}
+\end{table}
 
-% ==================================================================
-\section{Implementation}
-% ==================================================================
-CryptoGuard is implemented in Python (about 2,200 lines) with \texttt{psutil}, scikit-learn~\cite{pedregosa2011}, \texttt{shap} and optional \texttt{boto3}. A command-line tool provides \texttt{baseline} (record a server's normal behaviour), \texttt{train}, \texttt{monitor} (real-time loop), \texttt{replay} (offline demonstration on a CSV), \texttt{evaluate}, \texttt{report} (HTML incident report) and \texttt{release} (undo isolation). A TreeSHAP explanation of one window takes about 25\,ms on a single CPU core, which is negligible compared with a 10\,s window. For testing, a harmless miner simulator reproduces a miner's observable behaviour without mining: it hashes data with SHA-256 in threads of one process, can throttle itself, can add a miner keyword to its command line, and can hold a connection to a local fake pool on port 3333.
+% =====================================================================
+\section{Implementation and Experimental Setup}
+\label{sec:setup}
+% =====================================================================
+\subsection{Implementation}
+CryptoGuard is implemented in Python (about 2,200 lines) on \texttt{psutil}, scikit-learn~\cite{pedregosa2011} and \texttt{shap}, with \texttt{boto3} as an optional dependency for AWS isolation. A command-line tool provides \texttt{baseline} (record a server's normal behaviour), \texttt{train}, \texttt{monitor} (the real-time loop), \texttt{replay} (offline demonstration on a CSV), \texttt{evaluate}, \texttt{report} (an HTML incident report) and \texttt{release} (undo isolation). All thresholds live in one YAML file. Active response is off by default, and every action is appended to a JSON audit log. A test suite of 19 unit and integration tests covers the threat-intelligence matching, the model, streaming-versus-batch consistency of the detector, the explainer, every branch of the response policy, the collector and the command-line workflow.
 
-% ==================================================================
-\section{Evaluation}
-% ==================================================================
-\subsection{Workload and Attacks}
-Labelled cryptojacking telemetry from production cloud accounts is not publicly available, so the evaluation uses a workload simulator, released with the code, that models a web/API server at 1-minute resolution. CPU is driven by load: connections follow a daily cycle with random request bursts, and CPU, throughput and peers scale with connections. The normal profile also contains a nightly database backup (02:00, 62--85\% CPU, large upload) and a weekly report job (Sundays 04:00, about 90\% CPU for an hour). Each run trains on 7 days (\trainWindows{} windows), calibrates on a separate day and tests on 3 further days (\testWindows{} windows) that contain 10 attacks and 5 hard negatives at random, non-overlapping times:
-\begin{itemize}
-  \item \emph{Noisy miner} (3 per run, 1--3\,h): full CPU, flat curve. Its binary is renamed in 50\% of cases, and it uses a Stratum port in 60\% of cases.
-  \item \emph{Throttled miner} (4 per run, 3--8\,h): +20--35\% CPU on top of the normal load with an unchanged curve shape, a disguised process name and the pool reached over TLS. Its IP is on the blocklist in only 30\% of cases.
-  \item \emph{Container miner} (3 per run, 45--120\,min): many new processes and near-full CPU spread over several processes; it uses a pool port in 60\% of cases.
-  \item \emph{Hard negatives}: marketing traffic surges (1--2.5\,h, 250--330 connections, never seen in training) and CI builds (12--30\,min, about 95\% CPU, about 70 new processes per minute).
-\end{itemize}
-All results are means over \nSeeds{} seeds, each with its own training data, test data and attack placement.
+For live testing, a harmless miner simulator reproduces a miner's observable behaviour without mining anything. It hashes data with SHA-256 in threads of a single process, can throttle itself, can add a miner keyword to its command line, and can hold a connection to a local fake pool on port 3333.
 
-\subsection{Baselines and Metrics}
-CryptoGuard is compared with a static cloud-style alarm (CPU $>$ 90\% for 5 consecutive minutes), signatures and threat intelligence alone, and One-Class SVM~\cite{scholkopf2001} and Isolation Forest models trained on the same behavioural features with the same 3-of-5 persistence filter. The table reports window-level precision, recall and F1, the \emph{event detection rate} (attacks with at least one alert), the mean time to detect (TTD) a throttled miner, \emph{false alerts per day} (alert incidents, merged when less than 6 minutes apart, that overlap no attack window), and the fraction of hard-negative windows that raised an alert.
+\subsection{Environment}
+All experiments ran on a cloud Linux container with 2 vCPUs (Intel Xeon, 2.1\,GHz) and 7\,GB of memory, using Python 3.13, scikit-learn 1.9, \texttt{shap} 0.54, NumPy 2.5, pandas 3.0 and \texttt{psutil} 7.2.
+
+\subsection{Workload Simulator}
+Labelled cryptojacking telemetry from production cloud accounts is not publicly available, so the main evaluation uses a workload simulator, released with the code, that models a web or API server at a 1-minute resolution (Table~\ref{tab:sim}). CPU is driven by load: connections follow a daily cycle with random request bursts, and CPU, throughput and peers scale with connections. The normal profile also includes two scheduled jobs: a nightly database backup and a weekly report job that runs at about 90\% CPU with no network activity. In the telemetry, the report job looks the same as a miner. Each run trains on 7 days (\trainWindows{} windows), calibrates on a separate day, and tests on 3 further days (\testWindows{} windows). The test days contain 10 attacks and 5 hard negatives at random, non-overlapping times.
+
+\begin{table}[t]
+\caption{Simulated Scenarios per Test Run}
+\label{tab:sim}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{1.6cm}cp{4.6cm}@{}}
+\toprule
+Scenario & $n$ & Behaviour and evidence left \\
+\midrule
+Noisy miner & 3 & 1--3\,h, full CPU, flat curve; binary renamed in 50\% of cases, Stratum port in 60\% \\
+Throttled miner & 4 & 3--8\,h, +20--35\% CPU on the normal load, curve shape unchanged; disguised name, pool over TLS, IP blocklisted in 30\% \\
+Container miner & 3 & 45--120\,min, near-full CPU over several processes, 25--45 new processes; pool port in 60\% \\
+Traffic surge (benign) & 2 & 1--2.5\,h, 250--330 connections, never seen in training \\
+CI build (benign) & 3 & 12--30\,min, about 95\% CPU, about 70 new processes per minute \\
+\midrule
+Backup (normal) & daily & 02:00, 62--85\% CPU, large upload \\
+Weekly report (normal) & weekly & Sundays 04:00, about 90\% CPU for 1\,h; registered as a maintenance window \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Baselines, Experiments and Metrics}
+CryptoGuard is compared with four baselines: a static cloud-style alarm (CPU $>$ 90\% for 5 consecutive minutes); signatures and threat intelligence alone; and a One-Class SVM~\cite{scholkopf2001} and an Isolation Forest, both trained on the same behavioural features with the same 3-of-5 persistence filter. Table~\ref{tab:exp} lists the experiments. The metrics are window-level precision, recall and F1; the \emph{event detection rate} (the share of attacks with at least one alert); the mean time to detect (TTD), measured from the start of the attack to the first alert; \emph{false alerts per day} (alert incidents, merged when less than 6 minutes apart, that overlap no attack window); and the fraction of hard-negative windows that raised an alert (HN). Unless stated otherwise, results are means over \nSeeds{} seeds, each with its own training data, test data and attack placement.
+
+\begin{table}[t]
+\caption{Experiments}
+\label{tab:exp}
+\centering
+\footnotesize
+\begin{tabular}{@{}lp{6.3cm}@{}}
+\toprule
+ID & Question \\
+\midrule
+E1 & detection compared with baselines (RQ1) \\
+E2 & ablation: contribution of each component (RQ1, RQ2) \\
+E3 & sensitivity to the XAI gate $\gamma$ (RQ2) \\
+E4 & sensitivity to the threshold quantile and persistence $k$ \\
+E5 & how little extra CPU a throttled miner can use and still be caught \\
+E6 & where explanations put the attribution, per scenario (RQ2) \\
+E7 & replay of the response policy: containment and wrong actions (RQ3) \\
+E8 & computational overhead of the agent (RQ4) \\
+E9 & live end-to-end test with the miner simulator (RQ4) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Results and Discussion}
+\label{sec:results}
+% =====================================================================
+\subsection{Detection Compared with Baselines (E1)}
+Table~\ref{tab:main} summarises the comparison, and Fig.~\ref{fig:timeline} shows one test run. The static CPU alarm catches the noisy and container miners but never the throttled miner, so it detects only \stDet\% of attacks, and it still alerts on CI builds. Signatures are perfectly precise but detect only \sigDet\% of attacks, because renaming and TLS are common in the workload. The One-Class SVM has the highest window-level recall, but it raises \ocFA{} false alerts per day and alerts on \ocHN\% of benign heavy-load windows, because every unseen workload looks anomalous to it. The plain Isolation Forest has the same problem and also misses many throttled-miner windows.
+
+CryptoGuard detects \cgDet\% of attacks with precision \cgP{}, recall \cgR{} and F1 \cgFone{}. It raises \cgFA{} false alerts per day and alerts on \cgHN\% of hard-negative windows. Its mean time to detect is \cgTTDnoisy{}\,min for noisy miners, \cgTTDcontainer{}\,min for container miners and \cgTTDstealthy{}\,min for throttled miners. In answer to RQ1, an unsupervised host-level detector can find all three attack families without alerting on the benign heavy workloads, provided that it can tell compute-driven anomalies from workload-driven ones. Table~\ref{tab:family} breaks the results down by attack family. CryptoGuard is the only method that detects all three families, and it is also the fastest on noisy miners.
+
+\begin{table}[t]
+\caption{Detection Rate and Mean TTD (min) by Attack Family (E1; mean over \nSeeds{} seeds)}
+\label{tab:family}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+& \multicolumn{3}{c}{Detection rate} & \multicolumn{3}{c}{TTD (min)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Method & Noisy & Thr. & Cont. & Noisy & Thr. & Cont. \\
+\midrule
+\input{generated/table_family.tex}
+\end{tabular}
+\end{table}
 
 \begin{table*}[t]
-\caption{Comparison with baselines (mean over \nSeeds{} seeds; TTD = mean time to detect a throttled miner in minutes, over the miners that were detected; HN = fraction of benign heavy-load windows alerted)}
+\caption{Comparison with Baselines (E1; mean over \nSeeds{} seeds; TTD = mean time to detect a throttled miner in minutes, over the miners that were detected; HN = fraction of benign heavy-load windows alerted)}
 \label{tab:main}
 \centering
 \footnotesize
@@ -197,23 +398,18 @@ Method & Precision & Recall & F1 & Event det. & TTD thr. (min) & False alerts/da
 \end{tabular}
 \end{table*}
 
-\subsection{Detection Results}
-Table~\ref{tab:main} summarises the comparison. The static CPU alarm catches the noisy and container miners but never the throttled miner, so it detects only \stDet\% of attacks, and it still alerts on CI builds. Signatures alone are perfectly precise but detect only \sigDet\% of attacks because evasion (renaming, TLS) is common in the workload. The One-Class SVM has the highest window-level recall, but it raises \ocFA{} false alerts per day and alerts on \ocHN\% of benign heavy-load windows, because every unseen workload looks anomalous to it. The plain Isolation Forest has the same problem and also misses many throttled-miner windows.
-
-CryptoGuard detects \cgDet\% of attacks with precision \cgP{}, recall \cgR{} and F1 \cgFone{}, and it raises \cgFA{} false alerts per day and alerts on \cgHN\% of hard-negative windows. Its mean time to detect is \cgTTDnoisy{}\,min for noisy miners, \cgTTDcontainer{}\,min for container miners and \cgTTDstealthy{}\,min for throttled miners. Fig.~\ref{fig:timeline} shows one test run.
-
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/timeline.pdf}
-  \caption{One 3-day test run (seed 0). Top: CPU utilisation, attack periods and benign heavy workloads. Bottom: windows alerted by the static CPU alarm and by CryptoGuard. The static alarm misses every throttled miner and fires on a CI build; CryptoGuard alerts on every attack and on none of the benign workloads.}
+  \caption{One 3-day test run (seed 0). Top: CPU utilisation, attack periods and benign heavy workloads. Bottom: windows alerted by the static CPU alarm and by CryptoGuard. The static alarm misses every throttled miner and fires on CI builds; CryptoGuard alerts on every attack and on none of the benign workloads.}
   \label{fig:timeline}
 \end{figure*}
 
-\subsection{Ablation Study}
-Table~\ref{tab:ablation} removes one component at a time. Without the CUSUM drift detector, most throttled miners are missed entirely. Without the XAI gate, every traffic surge and CI build becomes an alert, so false alerts per day rise sharply. Without threat-intelligence fusion, detection becomes slower because the behavioural evidence must be confirmed over several windows before it counts. Without the persistence filter, isolated spikes produce more false alerts. Without the maintenance window, the weekly report job inflates the CUSUM interval $h$, and the mean time to detect a throttled miner grows from \cgTTDstealthy{} to \nomwTTDstealthy{} minutes.
+\subsection{Ablation Study (E2)}
+Table~\ref{tab:ablation} removes one component at a time. Without the CUSUM drift detector, most throttled miners are missed entirely. Without the XAI gate, every traffic surge and CI build becomes an alert, and false alerts per day rise sharply. Without threat-intelligence fusion, detection is slower because behavioural evidence must be confirmed over several windows before it counts. Without the persistence filter, isolated spikes produce more false alerts. Without the maintenance window, the weekly report job inflates the CUSUM interval $h$, and the mean time to detect a throttled miner grows from \cgTTDstealthy{} to \nomwTTDstealthy{} minutes. Each component therefore addresses a distinct failure mode, and no single one is sufficient.
 
 \begin{table}[t]
-\caption{Ablation (mean over \nSeeds{} seeds). Det.\ thr.: throttled-miner detection rate; TTD in minutes for noisy / throttled / container miners}
+\caption{Ablation (E2; mean over \nSeeds{} seeds). Det.\ thr.: throttled-miner detection rate; TTD in minutes for noisy / throttled / container miners}
 \label{tab:ablation}
 \centering
 \scriptsize
@@ -227,11 +423,11 @@ Variant & F1 & \shortstack{Det.\\thr.} & \shortstack{Event\\det.} & \shortstack{
 \end{tabular}}
 \end{table}
 
-\subsection{Sensitivity to the Gate Threshold}
-Table~\ref{tab:gate} varies $\gamma$. A low gate ($\gamma=0.6$) lets part of the CI-build windows through. Between 0.7 and 0.8, the results are stable with almost no false alerts. A very strict gate starts to reject container-miner windows, whose attribution is partly on process churn, so the detection rate falls.
+\subsection{Sensitivity to the XAI Gate (E3)}
+Table~\ref{tab:gate} varies $\gamma$. A low gate ($\gamma=0.6$) lets part of the CI-build windows through. Between 0.7 and 0.8 the results are stable, with almost no false alerts. A very strict gate starts to reject container-miner windows, whose attribution falls partly on process churn, so the detection rate falls. The default of 0.75 sits in the middle of the stable range.
 
 \begin{table}[t]
-\caption{Effect of the XAI gate $\gamma$ (mean over \nSeeds{} seeds)}
+\caption{Effect of the XAI Gate $\gamma$ (E3; mean over \nSeeds{} seeds)}
 \label{tab:gate}
 \centering
 \footnotesize
@@ -243,27 +439,85 @@ $\gamma$ & F1 & Event det. & TTD thr. (min) & FA/day & HN \\
 \end{tabular}
 \end{table}
 
-\subsection{Quality of Explanations}
-Fig.~\ref{fig:xai} shows, for each scenario, how the SHAP attribution of anomalous windows is distributed over features. For all three miner families, the compute features carry at least \shareMinerMin{} of the attribution, and CPU excess is one of the two largest contributors. Traffic surges are explained mainly by connections, peers and throughput (compute share \shareSurge), which is exactly what the gate exploits. CI builds are explained partly by new processes and memory (compute share \shareCI). A typical alert for a throttled miner, produced \exStealthyMinute{} minutes into the attack, reads:
+\subsection{Sensitivity to Threshold and Persistence (E4)}
+Table~\ref{tab:params} varies the point-anomaly quantile and the persistence requirement $k$ of $n=5$. F1 and the event detection rate do not change: every setting detects every attack. What changes is the trade-off between false alerts and speed. Lowering the quantile to 0.99 raises false alerts to \pqLowFA{} per day, and raising it to 0.999 lowers them to \pqHighFA{} while the throttled-miner TTD grows only from \pqLowTTD{} to \pqHighTTD{} minutes, because that case is handled by the CUSUM rather than by the threshold. A persistence of $k=2$ detects noisy miners slightly faster (\pkTwoTTDn{} vs.\ \pkFourTTDn{} minutes for $k=4$) but raises \pkTwoFA{} false alerts per day against \pkFourFA{}. The defaults ($0.995$, $k=3$) sit between these extremes; an operator who prefers fewer interruptions can move to $k=4$ at the cost of slightly slower detection of abrupt miners.
+
+Table~\ref{tab:traindays} varies the amount of normal training data. On this regular, simulated workload one day of training is already enough: detection is unchanged, and the throttled-miner TTD is even shorter (\tdOneTTD{} vs.\ \tdSevenTTD{} minutes), because a shorter training period contains fewer large but harmless excursions, which gives a smaller CUSUM interval $h$. Real servers have weekly cycles, monthly jobs and seasonal load, so this result should not be read as a recommendation to train on one day. It shows instead that the calibration adapts to whatever variability the training period contains.
+
+\begin{table}[t]
+\caption{Effect of the Amount of Normal Training Data (E4; mean over \nSeeds{} seeds; TTD thr.\ in minutes)}
+\label{tab:traindays}
+\centering
+\footnotesize
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+Days & F1 & Event det. & TTD thr. & FA/day & HN \\
+\midrule
+\input{generated/table_traindays.tex}
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Effect of the Threshold Quantile and Persistence $k$ (E4; mean over \nSeeds{} seeds; TTD in minutes)}
+\label{tab:params}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}ccccccc@{}}
+\toprule
+Quantile & $k$ & F1 & Event det. & TTD noisy & TTD thr. & FA/day \\
+\midrule
+\input{generated/table_params.tex}
+\end{tabular}
+\end{table}
+
+\subsection{How Far Can a Miner Throttle? (E5)}
+An attacker who throttles harder earns less but is harder to see. Table~\ref{tab:throttle} and Fig.~\ref{fig:throttle} repeat the evaluation with six throttled miners per run whose extra CPU is drawn from $[L-2, L+2]\%$, for $L$ from 5 to 30. CryptoGuard detects every miner at $L=\tsFullLevel$ (TTD \tsFullTTD{} minutes) and \tsHalfDet\% at $L=\tsHalfLevel$, but only \tsMidDet\% at $L=\tsMidLevel$ and none at $L\le\tsZeroLevel$. Its false-alert rate stays at \tsCgFA{} per day on average. The One-Class SVM detects \tsOcLowDet\% of miners even at $L=\tsLowLevel$, but it raises \tsOcFA{} false alerts per day and alerts on almost every benign heavy-load window, so an operator would quickly learn to ignore it. The static alarm detects none of these miners at any level. The experiment makes the residual risk of capability A4 explicit. On this workload, CryptoGuard's no-false-alarm calibration of the CUSUM places its sensitivity limit at roughly 15\% extra CPU. A miner below that limit earns at most half of what it would at 30\% extra CPU. Lowering $h$ or the gate would move the limit down at the price of false alerts.
+
+\begin{table}[t]
+\caption{Detection of Throttled Miners by Extra CPU Level $L$ (E5; mean over \nSeeds{} seeds; TTD in minutes over detected miners)}
+\label{tab:throttle}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}ccccccc@{}}
+\toprule
+& \multicolumn{3}{c}{CryptoGuard} & \multicolumn{2}{c}{One-Class SVM} & Static \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-7}
+$L$ (\%) & Det. & TTD & FA/day & Det. & FA/day & Det. \\
+\midrule
+\input{generated/table_throttle.tex}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/throttle_sweep.pdf}
+  \caption{Detection rate and mean time to detect a throttled miner against its extra CPU (E5; mean $\pm$ s.d. over \nSeeds{} seeds).}
+  \label{fig:throttle}
+\end{figure}
+
+\subsection{Quality of Explanations (E6)}
+Fig.~\ref{fig:xai} shows, for each scenario, how the SHAP attribution of anomalous windows is distributed over the features. For all three miner families, the compute features carry at least \shareMinerMin{} of the attribution, and CPU excess is one of the two largest contributors. Traffic surges are explained mainly by connections, peers and throughput (compute share \shareSurge), which is exactly the difference the gate exploits. CI builds are explained partly by new processes and memory (compute share \shareCI). A typical alert for a throttled miner, produced \exStealthyMinute{} minutes into the attack, reads:
 
 \begin{quote}\small\itshape
 \exStealthySummary
 \end{quote}
 
-The alert names the three pieces of evidence an administrator would check and compares each with the server's own normal values, so the administrator does not have to trust a black-box score.
+The alert names the three pieces of evidence an administrator would check and compares each with the server's own normal values, so the administrator does not have to trust a black-box score. In answer to RQ2, the explanations separate the scenario types clearly enough that using them in the decision (the gate) removes the hard-negative alerts without losing detections (Table~\ref{tab:ablation}).
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{figures/explanation_profile.pdf}
-  \caption{Mean share of TreeSHAP attribution per feature for anomalous windows of each scenario (seed 0). Miners are explained by compute features; a traffic surge is explained by network features.}
+  \caption{Mean share of TreeSHAP attribution per feature for anomalous windows of each scenario (E6, seed 0). Miners are explained by compute features; a traffic surge is explained by network features.}
   \label{fig:xai}
 \end{figure}
 
-\subsection{Automated Response}
-Replaying the response policy on the test streams (Table~\ref{tab:response}), CryptoGuard contained \respContain\% of attacks by terminating the culprit or isolating the server, on average \respTTC{} minutes after the attack began. Across all seeds, it made \respWrongKill{} wrong kills and \respWrongIso{} wrong isolations per day. The kill-attribution rule matters: an earlier version that killed any non-allow-listed top process made occasional wrong kills in the minutes right after a miner stopped, when an ordinary worker briefly became the busiest process.
+\subsection{Automated Response (E7)}
+Replaying the response policy on the test streams (Table~\ref{tab:response}), CryptoGuard contained \respContain\% of attacks by terminating the culprit or isolating the server, on average \respTTC{} minutes after the attack began. Across all seeds it made \respWrongKill{} wrong kills and \respWrongIso{} wrong isolations per day. The attribution rule matters. An earlier version killed any non-allow-listed top process once confidence passed the kill threshold. It made occasional wrong kills in the minutes right after a miner stopped, when an ordinary worker briefly became the busiest process while the drift alarm was still clearing. Requiring the candidate to account for the CPU excess removed these cases. In answer to RQ3, automated containment is feasible when the system prefers ``alert only'' whenever it cannot attribute the excess to one process.
 
 \begin{table}[t]
-\caption{Automated response on the simulated streams (mean over \nSeeds{} seeds; TTC = time to containment)}
+\caption{Automated Response on the Simulated Streams (E7; mean over \nSeeds{} seeds; TTC = time to containment)}
 \label{tab:response}
 \centering
 \footnotesize
@@ -276,43 +530,97 @@ Variant & Contained & TTC (min) & \shortstack{Wrong kills\\per day} & \shortstac
 \end{tabular}
 \end{table}
 
+\subsection{Computational Overhead (E8)}
+Table~\ref{tab:overhead} reports the per-window cost of each stage, measured over 200 windows of the simulated test data. Scanning processes and connections takes \ohScan{}\,ms. Computing the CPU excess and the Isolation Forest score takes \ohScore{}\,ms, and TreeSHAP takes \ohShap{}\,ms when it is needed. A full decision takes \ohDecide{}\,ms at the median and \ohDecidePnn{}\,ms at the 99th percentile. Writing the plain-English explanation, which happens only when an alert is raised, takes \ohExplain{}\,ms. Even the slowest stage uses about 1\% of a 10\,s window. Training on seven days of 1-minute windows takes \ohTrain{}\,s, and the serialised model occupies \ohModelMB{}\,MB. In \ohLiveWindows{} windows of live monitoring with \ohWindow{}\,s windows, the agent used \ohAgentCPU\% of one core (\ohAgentCPUMachine\% of the 2-vCPU machine) and \ohRSS{}\,MB of resident memory. Most of that memory is the Python runtime and the scientific libraries rather than the model. In answer to the cost part of RQ4, the agent's overhead is far smaller than the load of the miners it is meant to catch.
+
+\begin{table}[t]
+\caption{Per-Window Processing Time by Stage (E8; ms)}
+\label{tab:overhead}
+\centering
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Stage & Median & 95th pct. & 99th pct. \\
+\midrule
+\input{generated/table_timing.tex}
+\end{tabular}
+\end{table}
+
 \input{generated/live.tex}
 
-% ==================================================================
-\section{Discussion and Limitations}
-% ==================================================================
-\textbf{Synthetic data.} The main limitation is that the quantitative results come from a simulator. The simulator encodes assumptions---CPU proportional to load, miners that add a constant load, particular evasion rates---that favour detectors built on the same assumptions. The numbers should therefore be read as a controlled comparison of design choices, not as expected production accuracy. Validating CryptoGuard on real cloud telemetry with red-team miners is the most important next step.
+\subsection{Threats to Validity}
+\textbf{External validity.} The main limitation is that the quantitative results come from a simulator. The simulator encodes assumptions that favour detectors built on the same assumptions: CPU proportional to load, miners that add a constant load, and particular evasion rates. The numbers should be read as a controlled comparison of design choices, not as expected production accuracy. The live test (E9) shows that the pipeline works end to end on a real host, but that host was idle and far simpler than a production server. Validation on real cloud telemetry with red-team miners is the most important next step.
 
-\textbf{Adaptive attackers.} An attacker who knows the model could hide inside the learned noise, for example by mining only during traffic peaks with a few percent of the CPU, or by imitating a registered maintenance job. Such attacks would cut the attacker's profit sharply, which is itself a useful outcome, but they would not be detected. GPU mining and miners spread thinly across many containers are not covered by the current host-level features.
+\textbf{Internal validity.} All parameters except the gate were fixed before the ablation and sensitivity studies, and the gate's default lies in the middle of a stable range (Table~\ref{tab:gate}). Every number in this paper is generated by scripts from the result files, so the paper always matches the code.
 
-\textbf{Operational trade-offs.} The CUSUM interval is set by the heaviest legitimate compute job seen in training. Registering such jobs shortens detection time, but every registered window is also a place where drift evidence is not collected. Automatic process termination is safe only with good attribution, so CryptoGuard deliberately prefers ``alert only'' when it cannot attribute the excess CPU to a single process.
+\textbf{Adaptive attackers.} An attacker who knows the model can hide inside the learned noise (Table~\ref{tab:throttle}), mine only during traffic peaks, or imitate a registered maintenance job. Such strategies cut the attacker's profit sharply, but they would not be detected. GPU mining and miners spread thinly across many containers are not covered by the current host-level features.
 
-% ==================================================================
-\section{Conclusion}
-% ==================================================================
-CryptoGuard shows that cryptojacking on cloud servers can be detected from ordinary host telemetry without attack labels, explained in terms an administrator can verify, and contained automatically with safeguards against harming legitimate workloads. Three design choices drive the results: a learned CPU-excess signal, two detection time-scales, and the use of SHAP explanations as a decision input rather than only as a display. Future work includes evaluation on real cloud telemetry, fleet-level baselines shared across similar instances, GPU and container-orchestrator signals, and integration with cloud-native response services.
+\textbf{Operational trade-offs.} The CUSUM interval is set by the heaviest legitimate compute job in the training data. Registering such jobs shortens detection time, but no drift evidence is collected inside a registered window. A baseline recorded while unusual work is running becomes part of ``normal'', so the recording period should be long and representative.
 
+% =====================================================================
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+% =====================================================================
+CryptoGuard shows that cryptojacking on cloud servers can be detected from ordinary host telemetry without attack labels, explained in terms an administrator can verify, and contained automatically with safeguards against harming legitimate workloads. Three design choices drive the results: a learned CPU-excess signal, two detection time-scales, and the use of SHAP explanations as an input to the decision rather than only as a display. On the simulated workload, CryptoGuard detected every attack with \cgFA{} false alerts per day and no alerts on benign heavy load, contained every attack in the response replay without a wrong kill or isolation, and cost \ohAgentCPU\% of one core. Its main limitation, besides the simulated evaluation, is that miners adding less than about 15\% CPU on this workload stay below its calibrated sensitivity.
+
+Future work includes evaluation on real cloud telemetry with red-team miners; baselines shared across fleets of similar instances, so that a new server is protected from its first hour; GPU, container-orchestrator and hardware-counter signals; agent self-protection; and integration with cloud-native response services such as provider threat-detection findings and serverless remediation.
+
+% =====================================================================
 \begin{thebibliography}{99}
+
 \bibitem{google2021threat}
-Google Cybersecurity Action Team, ``Threat Horizons: Cloud Threat Intelligence,'' Google Cloud, Rep.~1, Nov.~2021.
+Google Cybersecurity Action Team, ``Threat Horizons: Cloud threat intelligence,'' Google Cloud, Rep.~1, Nov.~2021.
 
 \bibitem{sysdig2022}
-Sysdig Threat Research Team, ``2022 Sysdig Cloud-Native Threat Report,'' Sysdig, Inc., Sep.~2022.
+Sysdig Threat Research Team, ``2022 Sysdig cloud-native threat report,'' Sysdig, Inc., Sep.~2022.
+
+\bibitem{microsoft2023}
+Microsoft Threat Intelligence, ``Cryptojacking: Understanding and defending against cloud compute resource abuse,'' Microsoft Security Blog, Jul.~2023.
 
 \bibitem{mitre_t1496}
-The MITRE Corporation, ``Resource Hijacking, Technique T1496,'' MITRE ATT\&CK. [Online]. Available: https://attack.mitre.org/techniques/T1496/
+The MITRE Corporation, ``Resource hijacking, technique T1496,'' MITRE ATT\&CK. [Online]. Available: https://attack.mitre.org/techniques/T1496/
+
+\bibitem{falco2023}
+The Falco Project, ``Cryptomining detection using Falco,'' Falco blog. [Online]. Available: https://falco.org/blog/falco-detect-cryptomining/
+
+\bibitem{guardduty}
+Amazon Web Services, ``GuardDuty EC2 finding types,'' Amazon GuardDuty User Guide. [Online]. Available: https://docs.aws.amazon.com/guardduty/latest/ug/guardduty\_finding-types-ec2.html
 
 \bibitem{tekiner2021sok}
-E.~Tekiner, A.~Acar, A.~S.~Uluagac, E.~Kirda, and A.~A.~Selcuk, ``SoK: Cryptojacking malware,'' in \emph{Proc. IEEE European Symp. Security and Privacy (EuroS\&P)}, 2021, pp.~120--139.
+E.~Tekiner, A.~Acar, A.~S.~Uluagac, E.~Kirda, and A.~A.~Selcuk, ``SoK: Cryptojacking malware,'' in \emph{Proc. IEEE Eur. Symp. Security and Privacy (EuroS\&P)}, 2021, pp.~120--139.
+
+\bibitem{eskandari2018}
+S.~Eskandari, A.~Leoutsarakos, T.~Mursch, and J.~Clark, ``A first look at browser-based cryptojacking,'' in \emph{Proc. IEEE Eur. Symp. Security and Privacy Workshops (EuroS\&PW)}, 2018, pp.~58--66.
+
+\bibitem{hong2018}
+G.~Hong, Z.~Yang, S.~Yang, L.~Zhang, Y.~Nan, Z.~Zhang, M.~Yang, Y.~Zhang, Z.~Qian, and H.~Duan, ``How you get shot in the back: A systematical study about cryptojacking in the real world,'' in \emph{Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)}, 2018, pp.~1701--1713.
+
+\bibitem{musch2018}
+M.~Musch, C.~Wressnegger, M.~Johns, and K.~Rieck, ``Web-based cryptojacking in the wild,'' arXiv:1808.09474, 2018.
+
+\bibitem{kharraz2019outguard}
+A.~Kharraz, Z.~Ma, P.~Murley, C.~Lever, J.~Mason, A.~Miller, N.~Borisov, M.~Antonakakis, and M.~Bailey, ``Outguard: Detecting in-browser covert cryptocurrency mining in the wild,'' in \emph{Proc. World Wide Web Conf. (WWW)}, 2019, pp.~840--852.
+
+\bibitem{konoth2018minesweeper}
+R.~K.~Konoth, E.~Vineti, V.~Moonsamy, M.~Lindorfer, C.~Kruegel, H.~Bos, and G.~Vigna, ``MineSweeper: An in-depth look into drive-by cryptocurrency mining and its defense,'' in \emph{Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)}, 2018, pp.~1714--1730.
+
+\bibitem{tahir2017mineguard}
+R.~Tahir, M.~Huzaifa, A.~Das, M.~Ahmad, C.~Gunter, F.~Zaffar, M.~Caesar, and N.~Borisov, ``Mining on someone else's dime: Mitigating covert mining operations in clouds and enterprises,'' in \emph{Proc. 20th Int. Symp. Research in Attacks, Intrusions and Defenses (RAID)}, 2017.
+
+\bibitem{gangwal2020hpc}
+A.~Gangwal, S.~G.~Piazzetta, G.~Lain, and M.~Conti, ``Detecting covert cryptomining using HPC,'' in \emph{Proc. Int. Conf. Cryptology and Network Security (CANS)}, 2020.
+
+\bibitem{gangwal2020magnetic}
+A.~Gangwal and M.~Conti, ``Cryptomining cannot change its spots: Detecting covert cryptomining using magnetic side-channel,'' \emph{IEEE Trans. Inf. Forensics Security}, vol.~15, pp.~1630--1639, 2020.
+
+\bibitem{darabian2020}
+H.~Darabian, S.~Homayounoot, A.~Dehghantanha, S.~Hashemi, H.~Karimipour, R.~M.~Parizi, and K.-K.~R.~Choo, ``Detecting cryptomining malware: A deep learning approach for static and dynamic analysis,'' \emph{J. Grid Computing}, 2020.
 
 \bibitem{pastor2020}
 A.~Pastor, A.~Mozo, S.~Vakaruk, D.~Canavese, D.~R.~L\'opez, L.~Regano, S.~G\'omez-Canaval, and A.~Lioy, ``Detection of encrypted cryptomining malware connections with machine and deep learning,'' \emph{IEEE Access}, vol.~8, pp.~158036--158055, 2020.
 
-\bibitem{eskandari2018}
-S.~Eskandari, A.~Leoutsarakos, T.~Mursch, and J.~Clark, ``A first look at browser-based cryptojacking,'' in \emph{Proc. IEEE European Symp. Security and Privacy Workshops (EuroS\&PW)}, 2018, pp.~58--66.
-
-\bibitem{konoth2018minesweeper}
-R.~K.~Konoth, E.~Vineti, V.~Moonsamy, M.~Lindorfer, C.~Kruegel, H.~Bos, and G.~Vigna, ``MineSweeper: An in-depth look into drive-by cryptocurrency mining and its defense,'' in \emph{Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)}, 2018, pp.~1714--1730.
+\bibitem{caprolu2021}
+M.~Caprolu, S.~Raponi, G.~Oligeri, and R.~Di Pietro, ``Cryptomining makes noise: Detecting cryptojacking via machine learning,'' \emph{Computer Communications}, vol.~171, 2021.
 
 \bibitem{chandola2009}
 V.~Chandola, A.~Banerjee, and V.~Kumar, ``Anomaly detection: A survey,'' \emph{ACM Computing Surveys}, vol.~41, no.~3, pp.~1--58, 2009.
@@ -326,6 +634,9 @@ B.~Sch\"olkopf, J.~C.~Platt, J.~Shawe-Taylor, A.~J.~Smola, and R.~C.~Williamson,
 \bibitem{page1954}
 E.~S.~Page, ``Continuous inspection schemes,'' \emph{Biometrika}, vol.~41, no.~1/2, pp.~100--115, 1954.
 
+\bibitem{basseville1993}
+M.~Basseville and I.~V.~Nikiforov, \emph{Detection of Abrupt Changes: Theory and Application}. Englewood Cliffs, NJ, USA: Prentice Hall, 1993.
+
 \bibitem{ribeiro2016}
 M.~T.~Ribeiro, S.~Singh, and C.~Guestrin, ```Why should I trust you?': Explaining the predictions of any classifier,'' in \emph{Proc. 22nd ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, 2016, pp.~1135--1144.
 
@@ -335,8 +646,12 @@ S.~M.~Lundberg and S.-I.~Lee, ``A unified approach to interpreting model predict
 \bibitem{lundberg2020trees}
 S.~M.~Lundberg, G.~Erion, H.~Chen, A.~DeGrave, J.~M.~Prutkin, B.~Nair, R.~Katz, J.~Himmelfarb, N.~Bansal, and S.-I.~Lee, ``From local explanations to global understanding with explainable AI for trees,'' \emph{Nature Machine Intelligence}, vol.~2, no.~1, pp.~56--67, 2020.
 
+\bibitem{carletti2023diffi}
+M.~Carletti, M.~Terzi, and G.~A.~Susto, ``Interpretable anomaly detection with DIFFI: Depth-based feature importance of Isolation Forest,'' \emph{Engineering Applications of Artificial Intelligence}, vol.~119, Art.~no.~105730, 2023.
+
 \bibitem{pedregosa2011}
-F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{Journal of Machine Learning Research}, vol.~12, pp.~2825--2830, 2011.
+F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Machine Learning Research}, vol.~12, pp.~2825--2830, 2011.
+
 \end{thebibliography}
 
 \end{document}

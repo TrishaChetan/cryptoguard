@@ -283,3 +283,69 @@ def run_experiments(seeds=(0, 1, 2, 3, 4), out_dir: str | Path = "results") -> d
     a["test"].assign(confidence=a["verdicts"]["confidence"], alert=a["verdicts"]["alert"],
                      static_alert=a["verdicts_static"]).to_csv(out / "test_trace_seed0.csv", index=False)
     return {"summary": summary, "response": resp_summary, "first": first}
+
+
+# ============================================================ extra studies
+def run_throttle_sweep(seeds=(0, 1, 2, 3, 4), levels=(5, 10, 15, 20, 30), out_dir="results") -> pd.DataFrame:
+    """How little extra CPU can a throttled miner use and still be caught?
+
+    For each seed the model is trained once; each test period then contains
+    six throttled miners whose extra CPU is drawn from [L-2, L+2] %, plus the
+    usual benign heavy workloads (so false alerts are measured too)."""
+    rows = []
+    for seed in seeds:
+        train = generate_normal(7, seed=seed, start_day=0)
+        calib = generate_normal(1, seed=seed + 100, start_day=7)
+        weekly = (train["scenario"] == "weekly_report").to_numpy()
+        model = BaselineModel("isolation_forest", random_state=seed).fit(train, calib, cusum_exclude=weekly)
+        oc = BaselineModel("ocsvm", random_state=seed).fit(train, calib)
+        for L in levels:
+            test, events = generate_test(3, seed=seed + 2000 + L, start_day=8, n_noisy=0, n_stealthy=6,
+                                         n_container=0, stealthy_extra=(max(1, L - 2), L + 2))
+            exp = _CachedShares(Explainer(model), test)
+            for name, det, score_col in (
+                    ("CryptoGuard", Detector(model, explainer=exp, maintenance=is_weekly_job_window), "confidence"),
+                    ("One-Class SVM", Detector(oc, use_intel=False, use_cusum=False), "score")):
+                v = det.run(test)
+                r = score_method(name, test, events, v["alert"].to_numpy(), v[score_col].to_numpy(), 3)
+                rows.append({"seed": seed, "level": L, "method": name, "det": r["det_stealthy"],
+                             "ttd": r["ttd_stealthy"], "fa_per_day": r["false_alerts_per_day"],
+                             "hn": r["hard_negative_fpr"]})
+            a = static_cpu_alarm(test)
+            r = score_method("Static", test, events, a, test["cpu_percent"].to_numpy(), 3)
+            rows.append({"seed": seed, "level": L, "method": "Static CPU alarm", "det": r["det_stealthy"],
+                         "ttd": r["ttd_stealthy"], "fa_per_day": r["false_alerts_per_day"],
+                         "hn": r["hard_negative_fpr"]})
+        print(f"throttle sweep seed {seed} done", flush=True)
+    df = pd.DataFrame(rows)
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    df.to_csv(Path(out_dir) / "throttle_sweep_per_seed.csv", index=False)
+    return df
+
+
+def run_parameter_sensitivity(seeds=(0, 1, 2, 3, 4), out_dir="results") -> pd.DataFrame:
+    """Sensitivity to the point-anomaly quantile and to the persistence filter k."""
+    rows = []
+    for seed in seeds:
+        train = generate_normal(7, seed=seed, start_day=0)
+        calib = generate_normal(1, seed=seed + 100, start_day=7)
+        test, events = generate_test(3, seed=seed + 1000, start_day=8)
+        weekly = (train["scenario"] == "weekly_report").to_numpy()
+        base = BaselineModel("isolation_forest", random_state=seed).fit(train, calib, cusum_exclude=weekly)
+        shares = (base.cusum_shares(train), base.cusum_shares(calib))
+        exp = _CachedShares(Explainer(base), test)
+        for q in (0.99, 0.995, 0.999):
+            m = copy.copy(base)
+            m.threshold_quantile = q
+            m.threshold = float(np.quantile(base.train_scores, q))
+            m.calibrate_cusum(train, calib, weekly, shares)
+            for k in ((2, 3, 4) if q == 0.995 else (3,)):
+                v = Detector(m, persistence_k=k, explainer=exp, maintenance=is_weekly_job_window).run(test)
+                r = score_method("x", test, events, v["alert"].to_numpy(), v["confidence"].to_numpy(), 3)
+                rows.append({"seed": seed, "quantile": q, "k": k, **{c: r[c] for c in (
+                    "precision", "recall", "f1", "event_detection", "ttd_noisy", "ttd_stealthy",
+                    "ttd_container", "false_alerts_per_day", "hard_negative_fpr")}})
+        print(f"sensitivity seed {seed} done", flush=True)
+    df = pd.DataFrame(rows)
+    df.to_csv(Path(out_dir) / "parameter_sensitivity_per_seed.csv", index=False)
+    return df

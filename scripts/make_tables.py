@@ -90,6 +90,40 @@ def main() -> None:
                         f(r.false_alerts_per_day), f(r.hard_negative_fpr)]) + r" \\" for k, r in g.iterrows()]
     (out / "table_gate.tex").write_text("\n".join(rows) + "\n\\bottomrule\n")
 
+    # ---------------- per-attack-family table
+    fam_methods = ["Static CPU alarm", "Signature only", "OCSVM (behavioural)", "IForest (behavioural)",
+                   "CryptoGuard (full)"]
+    rows = []
+    for m in fam_methods:
+        r = mean.loc[m]
+        rows.append(" & ".join([SHORT[m].replace(" ($>$90\\%, 5 min)", ""),
+                                f(r.det_noisy), f(r.det_stealthy), f(r.det_container),
+                                f(r.ttd_noisy, 1), f(r.ttd_stealthy, 0), f(r.ttd_container, 1)]) + r" \\")
+    (out / "table_family.tex").write_text("\n".join(rows) + "\n\\bottomrule\n")
+
+    # ---------------- threshold-quantile and training-length sensitivity
+    for fname, key, label in (("quantile_sensitivity_per_seed.csv", "quantile", "table_quantile.tex"),
+                              ("training_days_per_seed.csv", "train_days", "table_traindays.tex")):
+        pth = res / fname
+        if not pth.exists():
+            continue
+        q = pd.read_csv(pth).groupby(key).mean(numeric_only=True)
+        rows = [" & ".join([(f"{k:.3f}" if key == "quantile" else f"{int(k)}"), f(r.precision), f(r.recall),
+                            f(r.f1), f(r.event_detection), f(r.ttd_stealthy, 0), f(r.false_alerts_per_day),
+                            f(r.hard_negative_fpr)]) + r" \\" for k, r in q.iterrows()]
+        (out / label).write_text("\n".join(rows) + "\n\\bottomrule\n")
+
+    # ---------------- runtime overhead
+    tp = res / "timing.json"
+    if tp.exists():
+        T = json.loads(tp.read_text())
+        names = [("collector_scan_ms", "Process and connection scan"), ("score_ms", "CPU-excess + Isolation Forest score"),
+                 ("shap_share_ms", "TreeSHAP compute share"), ("detector_ms", "Full decision (score, gate, CUSUM)"),
+                 ("explain_ms", "Plain-English explanation")]
+        rows = [" & ".join([lab, f(T[k]["median"], 1), f(T[k]["p95"], 1), f(T[k]["p99"], 1)]) + r" \\"
+                for k, lab in names]
+        (out / "table_timing.tex").write_text("\n".join(rows) + "\n\\bottomrule\n")
+
     # ---------------- number macros
     cg, nomw = mean.loc["CryptoGuard (full)"], mean.loc["CryptoGuard w/o maintenance window"]
     oc, st, sig, ifo = (mean.loc[k] for k in ("OCSVM (behavioural)", "Static CPU alarm", "Signature only",
@@ -121,6 +155,12 @@ def main() -> None:
         "shareSurge": f(share.get("traffic_surge", np.nan)), "shareCI": f(share.get("ci_build", np.nan)),
         "exStealthyMinute": ex.get("stealthy", {}).get("minute_into_attack", "--"),
     }
+    if tp.exists():
+        macros.update({"fitSeconds": f(T["fit_seconds"], 0), "detMedian": f(T["detector_ms"]["median"], 0),
+                       "detPninetynine": f(T["detector_ms"]["p99"], 0),
+                       "explainMedian": f(T["explain_ms"]["median"], 0),
+                       "scanMedian": f(T["collector_scan_ms"]["median"], 1),
+                       "shapMedian": f(T["shap_share_ms"]["median"], 0)})
     lines = [f"\\newcommand{{\\{k}}}{{{v}}}" for k, v in macros.items()]
     if "stealthy" in ex:
         lines.append("\\newcommand{\\exStealthySummary}{" +
@@ -165,3 +205,107 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def extra_tables(res: Path, out: Path) -> None:
+    """Tables and macros for E4 (parameters), E5 (throttle sweep) and E8 (overhead)."""
+    lines = []
+
+    def mac(k, v):
+        lines.append(f"\\newcommand{{\\{k}}}{{{v}}}")
+
+    # ---- E4: threshold quantile + persistence k
+    p = res / "parameter_sensitivity_per_seed.csv"
+    if p.exists():
+        d = pd.read_csv(p).groupby(["quantile", "k"]).mean(numeric_only=True)
+        rows = [" & ".join([f"{q:.3f}", str(int(k)), f(r.f1), f(r.event_detection), f(r.ttd_noisy, 1),
+                            f(r.ttd_stealthy, 1), f(r.false_alerts_per_day)]) + r" \\"
+                for (q, k), r in d.iterrows()]
+        (out / "table_params.tex").write_text("\n".join(rows) + "\n\\bottomrule\n")
+        g = lambda q, k, c: d.loc[(q, k), c]  # noqa: E731
+        mac("pqLowFA", f(g(0.99, 3, "false_alerts_per_day")))
+        mac("pqHighFA", f(g(0.999, 3, "false_alerts_per_day")))
+        mac("pqLowTTD", f(g(0.99, 3, "ttd_stealthy"), 1))
+        mac("pqHighTTD", f(g(0.999, 3, "ttd_stealthy"), 1))
+        mac("pkTwoFA", f(g(0.995, 2, "false_alerts_per_day")))
+        mac("pkFourFA", f(g(0.995, 4, "false_alerts_per_day")))
+        mac("pkTwoTTDn", f(g(0.995, 2, "ttd_noisy"), 1))
+        mac("pkFourTTDn", f(g(0.995, 4, "ttd_noisy"), 1))
+        mac("pkFourTTDc", f(g(0.995, 4, "ttd_container"), 1))
+        mac("pkTwoTTDc", f(g(0.995, 2, "ttd_container"), 1))
+
+    # ---- E4b: amount of training data
+    p = res / "training_days_per_seed.csv"
+    if p.exists():
+        d = pd.read_csv(p).groupby("train_days").mean(numeric_only=True)
+        rows = [" & ".join([str(int(k)), f(r.f1), f(r.event_detection), f(r.ttd_stealthy, 1),
+                            f(r.false_alerts_per_day), f(r.hard_negative_fpr)]) + r" \\" for k, r in d.iterrows()]
+        (out / "table_traindays.tex").write_text("\n".join(rows) + "\n\\bottomrule\n")
+        mac("tdOneTTD", f(d.loc[1].ttd_stealthy, 1))
+        mac("tdSevenTTD", f(d.loc[7].ttd_stealthy, 1))
+
+    # ---- E5: throttle sweep
+    p = res / "throttle_sweep_per_seed.csv"
+    if p.exists():
+        t = pd.read_csv(p)
+        m = t.groupby(["method", "level"]).mean(numeric_only=True)
+        rows = []
+        for L in sorted(t["level"].unique()):
+            cg, oc, st = m.loc[("CryptoGuard", L)], m.loc[("One-Class SVM", L)], m.loc[("Static CPU alarm", L)]
+            rows.append(" & ".join([str(int(L)), f(cg.det), f(cg.ttd, 0), f(cg.fa_per_day), f(oc.det),
+                                    f(oc.fa_per_day), f(st.det)]) + r" \\")
+        (out / "table_throttle.tex").write_text("\n".join(rows) + "\n\\bottomrule\n")
+        cgm = m.loc["CryptoGuard"]
+        full = cgm[cgm.det >= 0.999].index.min()
+        half = cgm[cgm.det >= 0.5].index.min()
+        zero = cgm[cgm.det <= 0.001].index.max()
+        mac("tsFullLevel", int(full))
+        mac("tsFullTTD", f(cgm.loc[full].ttd, 0))
+        mac("tsHalfLevel", int(half))
+        mac("tsHalfDet", f(cgm.loc[half].det * 100, 0))
+        mac("tsMidLevel", int(sorted(t.level.unique())[2]))
+        mac("tsMidDet", f(cgm.loc[sorted(t.level.unique())[2]].det * 100, 0))
+        mac("tsZeroLevel", int(zero))
+        ocm = m.loc["One-Class SVM"]
+        mac("tsOcLowDet", f(ocm.iloc[0].det * 100, 0))
+        mac("tsOcFA", f(ocm.fa_per_day.mean()))
+        mac("tsCgFA", f(cgm.fa_per_day.mean()))
+        mac("tsLowLevel", int(sorted(t.level.unique())[0]))
+
+    # ---- E8: overhead (per-stage timing + live agent cost)
+    T = json.loads((res / "timing.json").read_text()) if (res / "timing.json").exists() else None
+    O = json.loads((res / "overhead.json").read_text()) if (res / "overhead.json").exists() else None
+    rows = []
+    if T:
+        for k, lab in (("collector_scan_ms", "Process and connection scan"),
+                       ("score_ms", "CPU excess + Isolation Forest score"),
+                       ("shap_share_ms", "TreeSHAP compute share"),
+                       ("detector_ms", "Full decision (score, gate, CUSUM)"),
+                       ("explain_ms", "Plain-English explanation")):
+            rows.append(f"{lab} & {f(T[k]['median'], 1)} & {f(T[k]['p95'], 1)} & {f(T[k]['p99'], 1)} \\\\")
+        mac("ohScan", f(T["collector_scan_ms"]["median"], 1))
+        mac("ohScore", f(T["score_ms"]["median"], 0))
+        mac("ohShap", f(T["shap_share_ms"]["median"], 0))
+        mac("ohDecide", f(T["detector_ms"]["median"], 0))
+        mac("ohDecidePnn", f(T["detector_ms"]["p99"], 0))
+        mac("ohExplain", f(T["explain_ms"]["median"], 0))
+        mac("ohTrain", f(T["fit_seconds"], 0))
+    (out / "table_timing.tex").write_text("\n".join(rows) + "\n\\bottomrule\n")
+    if O:
+        L = O["live"]
+        mac("ohAgentCPU", f(L["agent_cpu_percent_of_one_core"], 1))
+        mac("ohAgentCPUMachine", f(L["agent_cpu_percent_of_machine"], 1))
+        mac("ohRSS", f(L["agent_rss_mb"], 0))
+        mac("ohWindow", f(L["window_seconds"], 0))
+        mac("ohLiveWindows", L["windows"])
+        mac("ohModelMB", f(O["model_size_kb"] / 1024, 1))
+    with open(out / "numbers.tex", "a") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    import sys as _s
+    _a = _s.argv
+    _res = Path(_a[_a.index("--results") + 1]) if "--results" in _a else Path("results")
+    _out = Path(_a[_a.index("--out") + 1]) if "--out" in _a else Path("paper/generated")
+    extra_tables(_res, _out)

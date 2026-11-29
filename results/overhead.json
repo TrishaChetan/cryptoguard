@@ -1,0 +1,26 @@
+{
+  "train_seconds_7_days": 27.449294208000083,
+  "score_ms_per_window": {
+    "median": 20.363648000056855,
+    "p95": 22.92429395013187
+  },
+  "explain_ms_per_window": {
+    "median": 43.36855550013752,
+    "p95": 63.73123019984632
+  },
+  "decide_ms_per_window": {
+    "median": 30.117669999981445,
+    "p95": 65.50644124993141
+  },
+  "model_size_kb": 13317.2529296875,
+  "live": {
+    "windows": 60,
+    "window_seconds": 5.0,
+    "wall_seconds": 303.5132713317871,
+    "agent_cpu_seconds": 3.3399999999999963,
+    "agent_cpu_percent_of_one_core": 1.1004461140510915,
+    "agent_cpu_percent_of_machine": 0.5502230570255457,
+    "agent_rss_mb": 299.34375,
+    "cpu_count": 2
+  }
+}

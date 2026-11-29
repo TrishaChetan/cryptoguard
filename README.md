@@ -102,7 +102,7 @@ cryptoguard/
 Requires Python 3.9+ on Linux (macOS and Windows work for monitoring; iptables isolation is Linux only).
 
 ```bash
-git clone https://github.com/<your-username>/cryptoguard.git
+git clone https://github.com/TrishaChetan/cryptoguard.git
 cd cryptoguard
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # add ,aws for AWS isolation: pip install -e ".[dev,aws]"

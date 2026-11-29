@@ -46,6 +46,7 @@ class Event:
     renamed: bool = False       # miner binary renamed (defeats name signatures)
     pool_port: bool = False     # talks Stratum on a well-known port (else TLS/443 proxy)
     blocklisted: bool = False   # pool / proxy IP already on the threat-intel blocklist
+    extra_range: tuple | None = None   # throttled miner: extra CPU range (default 20-35 %)
 
 
 def _diurnal(hour: np.ndarray) -> np.ndarray:
@@ -149,7 +150,8 @@ def _inject(df: pd.DataFrame, ev: Event, eid: int, rng: np.random.Generator) -> 
         df.loc[sl, "bytes_sent_kbps"] += rng.uniform(3, 12, n)
         df.loc[sl[:2], "new_procs"] += rng.integers(2, 5, min(2, n))
     elif ev.kind == "stealthy":
-        extra = rng.uniform(20, 35)
+        lo, hi = ev.extra_range or (20, 35)
+        extra = rng.uniform(lo, hi)
         df.loc[sl, "cpu_percent"] = np.clip(base + extra + rng.normal(0, 1, n), 0, 100)
         # a constant extra load does not make the system curve flatter
         df.loc[sl, "cpu_std"] = df.loc[sl, "cpu_std"].to_numpy() * rng.uniform(0.75, 1.0, n)
@@ -224,7 +226,8 @@ def generate_normal(days: int = 7, seed: int = 0, start_day: int = 0) -> pd.Data
 def generate_test(days: int = 3, seed: int = 1, start_day: int = 7,
                   n_noisy: int = 3, n_stealthy: int = 4, n_container: int = 3,
                   n_surge: int = 2, n_ci: int = 3, p_renamed: float = 0.5, p_pool_port: float = 0.6,
-                  p_blocklisted: float = 0.3) -> tuple[pd.DataFrame, list[Event]]:
+                  p_blocklisted: float = 0.3,
+                  stealthy_extra: tuple | None = None) -> tuple[pd.DataFrame, list[Event]]:
     """Test period with attacks and hard negatives at random, non-overlapping times.
 
     ``p_*`` control how often an attacker evades signatures (renamed binary,
@@ -254,7 +257,8 @@ def generate_test(days: int = 3, seed: int = 1, start_day: int = 7,
                        (kind == "container" and rng.random() < p_pool_port)
                 blk = kind == "stealthy" and rng.random() < p_blocklisted
                 events.append(Event(kind, s, d, malicious=kind in ("noisy", "stealthy", "container"),
-                                    renamed=bool(ren), pool_port=bool(port), blocklisted=bool(blk)))
+                                    renamed=bool(ren), pool_port=bool(port), blocklisted=bool(blk),
+                                    extra_range=stealthy_extra if kind == "stealthy" else None))
                 break
     events.sort(key=lambda e: e.start)
     for eid, ev in enumerate(events):
