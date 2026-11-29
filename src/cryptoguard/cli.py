@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from .config import PROJECT_ROOT, load_config
+from .responder import format_cost
 
 
 def _model_from_cfg(cfg: dict):
@@ -47,7 +48,7 @@ def cmd_train(args, cfg):
     calib = pd.read_csv(args.calib) if args.calib else None
     mw = make_maintenance(cfg["detector"].get("maintenance_windows"))
     if "weekday" not in normal and "timestamp" in normal:
-        normal["weekday"] = pd.to_datetime(normal["timestamp"]).dt.weekday
+        normal["weekday"] = pd.to_datetime(normal["timestamp"]).dt.day_of_week
     exclude = normal.apply(lambda r: mw(r.to_dict()), axis=1).to_numpy() if mw else None
     model = _model_from_cfg(cfg).fit(normal, calib, cusum_exclude=exclude)
     model.save(args.model)
@@ -96,6 +97,11 @@ def cmd_replay(args, cfg):
                    cfg["detector"].get("intel_weights"), cfg["response"]["alert_threshold"], explainer=exp,
                    maintenance=make_maintenance(cfg["detector"].get("maintenance_windows")))
     resp = Responder(cfg)
+    # the cost estimate needs the real window length; simulated data is 1 row per minute
+    if "timestamp" in df and len(df) > 1:
+        step = pd.to_datetime(df["timestamp"]).diff().dt.total_seconds().median()
+        if step and step > 0:
+            resp.window_seconds = float(step)
     verdicts = det.run(df)
     n_alerts = 0
     for i, row in df.iterrows():
@@ -126,7 +132,10 @@ def cmd_replay(args, cfg):
             elif a["action"] in ("kill", "isolate"):
                 print(f"  ACTION (dry-run): {a['action']} {a.get('name') or a.get('mode')}")
             elif a["action"] == "close_incident":
-                print(f"  incident {a['id']} closed")
+                print(f"  incident {a['id']} closed. {format_cost(a.get('cost'))}")
+    last = resp.flush()
+    if last:
+        print(f"  incident {last['id']} still open at end of data. {format_cost(last.get('cost'))}")
     print(f"\n{n_alerts} incidents raised over {len(df)} windows. Log: {cfg['response']['notify']['log_file']}")
 
 

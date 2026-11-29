@@ -1,5 +1,7 @@
 # CryptoGuard
 
+![CI](https://github.com/TrishaChetan/cryptoguard/actions/workflows/ci.yml/badge.svg)
+
 **Explainable, self-responding cryptojacking detection for cloud servers.**
 
 CryptoGuard watches how a cloud server behaves (CPU usage, running processes, network connections) and learns what normal looks like for that server. When the server starts doing work that looks like hidden cryptocurrency mining, CryptoGuard explains in plain English why it is suspicious. If it is confident enough, it stops the threat automatically by killing the miner process or isolating the server, and it notifies a human to investigate.
@@ -106,7 +108,7 @@ git clone https://github.com/TrishaChetan/cryptoguard.git
 cd cryptoguard
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # add ,aws for AWS isolation: pip install -e ".[dev,aws]"
-pytest                           # 19 tests
+pytest                           # 21 tests
 ```
 
 ## Quick start (offline demo, about 1 minute)
@@ -119,6 +121,24 @@ cryptoguard report                                     # -> logs/report.html (in
 ```
 
 `replay` prints every incident with its explanation, the ground-truth scenario, and the action the responder *would* have taken. It always runs in dry-run mode.
+
+### What did the incident cost?
+
+When an incident closes, CryptoGuard adds up the CPU the workload could not explain (the miner's share) and turns it into money, because that is how victims usually find out: from the bill. The estimate goes into the alert log, the `replay`/`monitor` console and the HTML report:
+
+```
+[2026-01-09 03:19:00] ALERT conf=0.52 (ground truth: stealthy)
+  incident CG-20261129-205721 closed. COST: 303 min, 3.284 vCPU-h (~$0.14); ~$19.48/month if left running
+```
+
+The monthly figure assumes the miner keeps its average rate for 30 days. Set your own price in the config (the default is roughly one on-demand vCPU):
+
+```yaml
+response:
+  cost:
+    vcpus: 0                  # 0 = this machine's CPU count
+    usd_per_vcpu_hour: 0.0416
+```
 
 ## Running it on a real server
 

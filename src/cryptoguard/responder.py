@@ -41,6 +41,39 @@ class Incident:
     recurrences: int = 0
     quiet_windows: int = 0
     isolated: bool = False
+    windows: int = 0                 # alerting windows while the incident was open
+    excess_cpu_seconds: float = 0.0  # unexplained CPU, in vCPU-seconds
+    last_seen: str = ""
+
+
+def estimate_cost(excess_vcpu_seconds: float, windows: int, window_seconds: float,
+                  usd_per_vcpu_hour: float) -> dict:
+    """What the incident cost, and what it would have cost left running.
+
+    ``excess_vcpu_seconds`` is the CPU the workload could not explain (the
+    miner's share), summed over the incident. The monthly figure assumes the
+    miner keeps the same average rate for 30 days, which is how cryptojacking
+    usually shows up: as a cloud bill weeks later."""
+    vcpu_hours = excess_vcpu_seconds / 3600.0
+    duration_s = windows * window_seconds
+    avg_vcpus = excess_vcpu_seconds / duration_s if duration_s > 0 else 0.0
+    return {
+        "duration_min": round(duration_s / 60.0, 1),
+        "avg_excess_vcpus": round(avg_vcpus, 3),
+        "vcpu_hours": round(vcpu_hours, 4),
+        "est_cost_usd": round(vcpu_hours * usd_per_vcpu_hour, 4),
+        "monthly_cost_if_unstopped_usd": round(avg_vcpus * 24 * 30 * usd_per_vcpu_hour, 2),
+        "usd_per_vcpu_hour": usd_per_vcpu_hour,
+    }
+
+
+def format_cost(cost: dict | None) -> str:
+    """One line for the console: what the incident cost and what it would have."""
+    if not cost:
+        return ""
+    return (f"COST: {cost['duration_min']:g} min, {cost['vcpu_hours']:.3f} vCPU-h "
+            f"(~${cost['est_cost_usd']:.2f}); ~${cost['monthly_cost_if_unstopped_usd']:,.2f}/month "
+            f"if left running")
 
 
 class Responder:
@@ -59,6 +92,10 @@ class Responder:
         self.close_after = 6
         self._own = os.getpid()
         self._parent = os.getppid()
+        cost = r.get("cost") or {}
+        self.window_seconds = float((cfg.get("collector") or {}).get("window_seconds", 10))
+        self.vcpus = int(cost.get("vcpus") or psutil.cpu_count(logical=True) or 1)
+        self.usd_per_vcpu_hour = float(cost.get("usd_per_vcpu_hour", 0.0416))
 
     # ============================================================== main hook
     def handle(self, window: dict, verdict: dict, explanation: dict | None) -> list[dict]:
@@ -79,6 +116,11 @@ class Responder:
         inc = self.incident
         inc.quiet_windows = 0
         inc.max_confidence = max(inc.max_confidence, conf)
+        inc.windows += 1
+        inc.last_seen = window.get("timestamp", "")
+        # cpu_excess is percentage points of the whole machine -> vCPU-seconds
+        excess = max(0.0, float(verdict.get("cpu_excess", 0.0) or 0.0))
+        inc.excess_cpu_seconds += excess / 100.0 * self.vcpus * self.window_seconds
 
         culprits = self._culprits(window, verdict)
         if inc.killed_names and any(c["name"] in inc.killed_names for c in culprits):
@@ -174,11 +216,24 @@ class Responder:
             result["status"] = "skipped (isolation_mode=none)"
         return self._record(result)
 
+    def cost(self, inc: Incident | None = None) -> dict:
+        inc = inc or self.incident
+        if inc is None:
+            return {}
+        return estimate_cost(inc.excess_cpu_seconds, inc.windows, self.window_seconds,
+                             self.usd_per_vcpu_hour)
+
     def _close_incident(self) -> dict:
         inc = self.incident
         self.incident = None
         return self._record({"action": "close_incident", "id": inc.id,
-                             "max_confidence": round(inc.max_confidence, 3)})
+                             "opened": inc.opened, "last_seen": inc.last_seen,
+                             "max_confidence": round(inc.max_confidence, 3),
+                             "cost": self.cost(inc)})
+
+    def flush(self) -> dict | None:
+        """Close an incident that is still open (end of a replay or monitor run)."""
+        return self._close_incident() if self.incident else None
 
     def _notify(self, kind: str, window: dict, verdict: dict, explanation: dict | None,
                 actions: list | None = None) -> dict:

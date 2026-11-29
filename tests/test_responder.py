@@ -80,3 +80,34 @@ def test_iptables_rules_keep_admin_and_loopback():
     assert any("-o lo -j RETURN" in c for c in cmds)
     assert any("-d 10.0.0.0/8 -j RETURN" in c for c in cmds)
     assert cmds[-1].startswith("iptables -I OUTPUT 1")
+
+
+def test_incident_cost_estimate(cfg):
+    cfg["collector"]["window_seconds"] = 10
+    cfg["response"]["cost"] = {"vcpus": 4, "usd_per_vcpu_hour": 0.05}
+    r = Responder(cfg)
+    w = _window(4242, reasons=())
+    w["suspicious_processes"] = []
+    # 6 alerting windows, each with 50 points of unexplained CPU on a 4-vCPU box = 2 vCPUs
+    for _ in range(6):
+        r.handle(w, {"confidence": 0.6, "intel_conf": 0.0, "cpu_excess": 50.0}, None)
+    cost = r.cost()
+    assert cost["duration_min"] == 1.0
+    assert cost["avg_excess_vcpus"] == 2.0
+    assert abs(cost["vcpu_hours"] - 2 * 60 / 3600) < 1e-3
+    assert cost["monthly_cost_if_unstopped_usd"] == 72.0      # 2 vCPU * 720 h * $0.05
+    # quiet windows close the incident and the cost goes into the audit log
+    closed = []
+    for _ in range(r.close_after):
+        closed += r.handle(w, {"confidence": 0.1, "intel_conf": 0.0, "cpu_excess": 0.0}, None)
+    rec = [a for a in closed if a["action"] == "close_incident"][0]
+    assert rec["cost"]["monthly_cost_if_unstopped_usd"] == 72.0
+    assert r.incident is None and r.flush() is None
+
+
+def test_negative_excess_is_not_counted(cfg):
+    cfg["response"]["cost"] = {"vcpus": 2, "usd_per_vcpu_hour": 0.05}
+    r = Responder(cfg)
+    r.handle(_window(4242), {"confidence": 0.6, "intel_conf": 0.0, "cpu_excess": -30.0}, None)
+    assert r.cost()["vcpu_hours"] == 0.0
+    assert r.flush()["action"] == "close_incident"

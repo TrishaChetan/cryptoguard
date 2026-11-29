@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+      - name: Offline demo smoke test
+        run: |
+          cryptoguard simulate --days 2 --test-days 1 --out-dir /tmp/cg
+          cryptoguard train --data /tmp/cg/normal.csv --calib /tmp/cg/calib.csv --model /tmp/cg/m.joblib
+          cryptoguard replay --data /tmp/cg/test.csv --model /tmp/cg/m.joblib --log /tmp/cg/alerts.jsonl
+          cryptoguard report --log /tmp/cg/alerts.jsonl --out /tmp/cg/report.html
+          grep -q "CryptoGuard incident report" /tmp/cg/report.html

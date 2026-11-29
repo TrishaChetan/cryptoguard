@@ -11,7 +11,7 @@ from .collector import TelemetryCollector
 from .detector import Detector, make_maintenance
 from .explainer import Explainer
 from .model import BaselineModel
-from .responder import Responder
+from .responder import Responder, format_cost
 from .threat_intel import ThreatIntel
 
 
@@ -81,12 +81,17 @@ def run_monitor(cfg: dict, model: BaselineModel, max_windows: int | None = None,
                     if a["action"] in ("kill", "isolate"):
                         print(f"   ACTION: {a['action']} {a.get('name') or a.get('mode')} -> "
                               f"{a['status']}", flush=True)
+                    elif a["action"] == "close_incident":
+                        print(f"   CLOSED {a['id']}. {format_cost(a.get('cost'))}", flush=True)
             if on_event:
                 on_event({"window": wd, "verdict": v, "explanation": explanation, "actions": actions})
             n += 1
     except KeyboardInterrupt:
         if verbose:
             print("stopped.")
+    last = resp.flush()
+    if last and verbose:
+        print(f"   CLOSED {last['id']} (monitor stopped). {format_cost(last.get('cost'))}", flush=True)
 
 
 def dump_json(obj) -> str:

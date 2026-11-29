@@ -52,6 +52,9 @@ response:
     - tar
     - gzip
     - java
+  cost:                     # incident cost estimate (alert log, report, replay)
+    vcpus: 0                # 0 = this machine's logical CPU count
+    usd_per_vcpu_hour: 0.0416   # on-demand price of one vCPU; e.g. AWS m5.large = $0.096 / 2 vCPU
   notify:
     log_file: logs/alerts.jsonl
     webhook_url: ""         # Slack / Teams / Discord incoming webhook
